@@ -422,13 +422,20 @@ async function restoreSession(cwd, record) {
   // 该记录当时还没有会话文件 = 回退到「会话开始之前」→ 清空会话（而不是原样留着）
   if (!record.hasSession || !existsSync(src)) return clearSessionToEmpty(t, cwd)
 
-  // 槽位模型：写回当前活动槽；写入、读取和 applySession 必须指向同一槽位。
-  const sp = t.session.slotPath(cwd, t.session.activeSlot(cwd))
+  // 槽位模型：写回当前活动槽；无活动槽先开一个，写入/读取/applySession 指向同一槽位。
+  let slot = t.session.activeSlot(cwd)
+  if (!Number.isInteger(slot)) {
+    await t.session.newSession(cwd)
+    slot = t.session.activeSlot(cwd)
+  }
+  if (!Number.isInteger(slot)) throw new Error("回退失败：无法确定活动槽")
+  const sp = t.session.slotPath(cwd, slot)
   copyFileSync(src, sp)
   const data = await t.session.loadSession(cwd)
+  if (!data) return { restored: false, messages: 0, tasks: [], planMode: false, error: "回退写回后读不到会话" }
   const entry = poolEntries().get(cwd)
-  if (entry && data) {
-    t.session.applySession(entry.agent, data, { slot: t.session.activeSlot(cwd) })
+  if (entry) {
+    t.session.applySession(entry.agent, data, { slot })
     // 压缩基准与轮次计数随旧历史一起失效（否则下次运行会按旧上下文判断是否需要压缩）
     entry.agent._lastPromptTokens = null
     entry.agent._usageAtLen = null

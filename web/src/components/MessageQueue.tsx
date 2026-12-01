@@ -24,7 +24,7 @@ export default function MessageQueue({ project, queue, action, onReturn }: Props
     if (ids) void run(() => action!(project, "reorder", queue, { msgIds: ids }))
   }
   return (
-    <section className="mb-2 rounded-xl border border-line bg-surface2 p-2" aria-label="待发送队列">
+    <section className="mb-2 rounded-xl border border-line bg-surface2 p-2" aria-label="待发送队列" title="服务重启后待发送队列清空">
       <div className="mb-1 flex items-center justify-between text-xs text-t4">
         <span>待发送（{queue.items.length}）{queue.paused ? " · 已暂停" : ""}</span>
         {queue.paused && <button type="button" disabled={working} onClick={() => void run(() => action!(project, "resume", queue))}>继续队列</button>}
@@ -53,7 +53,7 @@ export default function MessageQueue({ project, queue, action, onReturn }: Props
             <button type="button" disabled={working} aria-label="删除排队消息" title="删除" onClick={() => void run(() => action!(project, "remove", queue, { msgId: item.msgId }))} className="text-t4 hover:text-red-400">
               <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M3 4h10M6 2h4M4 4l.7 10h6.6L12 4M6.5 6v5M9.5 6v5"/></svg>
             </button>
-            <button type="button" disabled={working} aria-label="退回输入框" title="退回输入框；Ctrl+Z恢复原草稿" onClick={() => void run(async () => {
+            <button type="button" disabled={working} aria-label="退回输入框" title="退回输入框" onClick={() => void run(async () => {
               const id = claims.current.get(item.msgId) ?? crypto.randomUUID()
               claims.current.set(item.msgId, id)
               await onReturn(item, id)

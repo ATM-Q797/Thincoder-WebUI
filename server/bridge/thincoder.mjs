@@ -47,7 +47,7 @@ function resolveCoreDir() {
     const dir = join(root, "thincoder", "node_modules", "@thincoder", "core")
     if (existsSync(join(dir, "package.json"))) return dir
   } catch { /* npm 不可用 */ }
-  throw new Error("找不到 @thincoder/core。请在本项目 `npm install`（thincoder ^0.12.64 自带），或 `npm install -g thincoder`。")
+  throw new Error(`找不到 @thincoder/core。请在本项目 \`npm install\`（要求 thincoder ${SUPPORTED_KERNEL.cli} 自带 core ${SUPPORTED_KERNEL.core}），或 \`npm install -g thincoder\`。`)
 }
 
 /** thincoder 薄壳版本号（展示用；内核实现在 core 里） */

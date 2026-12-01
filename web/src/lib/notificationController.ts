@@ -150,10 +150,9 @@ export class NotificationController {
     this.refresh()
     if (!this.state.enabled || this.ports.isViewing() || this.ports.permission() !== "granted") return
     const projectName = project.split(/[\\/]/).filter(Boolean).pop() ?? "项目"
-    const summary = Array.from(userText.replace(/\s+/g, " ").trim()).slice(0, 80).join("")
     try {
       const target = { project, runId }
-      const handle = this.ports.create(`${projectName} · 对话已完成`, summary ? `对话已完成：${summary}` : "对话已完成")
+      const handle = this.ports.create(`${projectName} · 对话已完成`, "对话已完成")
       this.completionHandles.set(completionKey(target), handle)
       handle.onerror = () => this.fail("系统桌面通知发送失败，已关闭；网页弹窗仍可使用")
       handle.onclick = () => {

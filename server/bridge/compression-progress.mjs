@@ -8,6 +8,7 @@ export function compressionCallbacks({ st, project, bus, armCompressJob, clearCo
       armCompressJob(st, Date.now())
       emit({ phase: 'start' })
     },
+    // 内核 0.10.4/0.11.5 暂无此回调；保留前向兼容占位，等内核加回调再启用。
     onCompressProgress: progress => {
       if (st.dead || !phases.has(progress?.phase)) return
       touch()

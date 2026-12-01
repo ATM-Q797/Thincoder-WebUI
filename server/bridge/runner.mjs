@@ -86,8 +86,8 @@ export function isKnownProject(dir) {
 export function chat(project, text) {
   const st = stateFor(project)
   const msgId = randomUUID()
-  st.queuePaused = false
-  st.queue.push({ text, msgId })
+  if (st.queuePaused) st.queue.unshift({ text, msgId })
+  else st.queue.push({ text, msgId })
   emitQueue(project, st)
   // 挂起会话期：新消息唤醒驱动（用户输入优先于消化轮——不必等下一次 settle）
   st.suspWake?.()

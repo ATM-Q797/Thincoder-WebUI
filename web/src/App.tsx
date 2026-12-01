@@ -104,6 +104,7 @@ export default function App() {
   const [queued, setQueued] = useState(0)
   const [draftSeed, setDraftSeed] = useState<string | null>(null)
   const draftTimer = useRef<number | null>(null)
+  const draftRef = useRef<{ dir: string; text: string } | null>(null)
   const [queueMap, setQueueMap] = useState<Record<string, QueueState>>({})
   const queueMapRef = useRef<Record<string, QueueState>>({})
   const acceptQueue = (dir: string, queue: QueueState) => {
@@ -738,6 +739,7 @@ export default function App() {
   }, [])
 
   const selectProject = (dir: string) => {
+    flushDraft()
     setProject(dir)
     projectRef.current = dir
     // 目标项目正在运行：等它 run_end 后重水合一次，补齐切入期间错过的流式增量
@@ -836,6 +838,7 @@ export default function App() {
   }
 
   const switchSession = async (dir: string, slot: number) => {
+    flushDraft()
     try {
       await api.switchSession(dir, slot)
       if (dir !== projectRef.current) {
@@ -980,14 +983,21 @@ export default function App() {
     return result
   }
 
-  const saveDraft = (text: string) => {
+  const flushDraft = useCallback(() => {
+    if (draftTimer.current) { window.clearTimeout(draftTimer.current); draftTimer.current = null }
+    const cur = draftRef.current
+    draftRef.current = null
+    if (cur) api.saveDraft(cur.dir, cur.text).catch(() => {})
+  }, [])
+
+  const saveDraft = useCallback((text: string) => {
     const dir = projectRef.current
     if (!dir) return
+    if (draftRef.current && draftRef.current.dir !== dir) flushDraft()
+    draftRef.current = { dir, text }
     if (draftTimer.current) window.clearTimeout(draftTimer.current)
-    draftTimer.current = window.setTimeout(() => {
-      api.saveDraft(dir, text).catch(() => {})
-    }, 400)
-  }
+    draftTimer.current = window.setTimeout(flushDraft, 400)
+  }, [flushDraft])
 
   const changeMode = (m: ApprovalMode) => {
     if (!project) return
@@ -1082,7 +1092,7 @@ export default function App() {
     setDesiredPageTitle(name ? (count > 0 ? `(${count}) ${name}` : name) : "thincoder-webui")
   }, [project, unread.counts])
 
-  // 项目白名单变化时同步未读控制器（新增项目 / 移除项目）
+  // 项目/会话切换时加载该 (项目, 槽位) 的草稿
   useEffect(() => {
     if (!project) { setDraftSeed(null); return }
     let cancelled = false
@@ -1092,6 +1102,17 @@ export default function App() {
       .catch(() => { if (!cancelled) setDraftSeed("") })
     return () => { cancelled = true }
   }, [project])
+
+  // 关页/隐藏前冲刷去抖中的草稿，避免落在 400ms 窗口里丢失
+  useEffect(() => {
+    const flush = () => flushDraft()
+    const onVis = () => { if (document.visibilityState === "hidden") flush() }
+    window.addEventListener("pagehide", flush)
+    document.addEventListener("visibilitychange", onVis)
+    return () => { window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", onVis) }
+  }, [flushDraft])
+
+  // 项目白名单变化时同步未读控制器（新增项目 / 移除项目）
   useEffect(() => { unread.setProjects(projects) }, [projects])
 
   // ---------- 渲染 ----------
