@@ -6,6 +6,9 @@
  */
 
 import { randomUUID } from "node:crypto"
+import { queueState, changedQueue, editQueue } from "./message-queue.mjs"
+import { compressionCallbacks } from "./compression-progress.mjs"
+import * as sessionPrefs from "../store/session-prefs.mjs"
 import * as bus from "../lib/bus.mjs"
 import { listProjects, getWatchdogEnabled } from "../lib/state.mjs"
 import { getAgent, loadThincoder, providerStatus, poolEntries } from "./thincoder.mjs"
@@ -41,9 +44,9 @@ const RESULT_PREVIEW_LIMIT = 8000
 // 看门狗（坑 39/41：内核压缩调用不接 AbortSignal，网络停滞时"停止"叫不动）：阈值梯与停滞文案的
 // 单点权威在 bridge/watchdog.mjs（基线 3 分钟 / 挂起期 10 分钟 / 本地作业豁免三档），本文件只用不定义。
 
-function freshState() {
+function freshState(project) {
   return {
-    busy: false, queue: [], abort: null, mode: "suggest", allowlist: new Set(),
+    busy: false, queue: [], queuePaused: false, abort: null, mode: sessionPrefs.getMode(project) ?? "suggest", allowlist: new Set(),
     // 极速模式（单轮，用户用 /fast 授权；语义与文案见 bridge/fast-mode.mjs）——两态：
     //   fastArmed             = 已武装，等下一轮消费（此时**尚未**注入提醒）
     //   fastActive            = 本轮正在极速跑（轮首由 fastArmed 转入，轮末解除）
@@ -67,7 +70,7 @@ function freshState() {
 function stateFor(project) {
   let st = states.get(project)
   if (!st) {
-    st = freshState()
+    st = freshState(project)
     states.set(project, st)
   }
   return st
@@ -83,8 +86,9 @@ export function isKnownProject(dir) {
 export function chat(project, text) {
   const st = stateFor(project)
   const msgId = randomUUID()
+  st.queuePaused = false
   st.queue.push({ text, msgId })
-  bus.emit({ type: "queued", project, queued: st.queue.length })
+  emitQueue(project, st)
   // 挂起会话期：新消息唤醒驱动（用户输入优先于消化轮——不必等下一次 settle）
   st.suspWake?.()
   pump(project)
@@ -98,7 +102,21 @@ export function clearQueue(project) {
   const n = st.queue.length
   st.queue.length = 0
   bus.emit({ type: "queued", project, queued: 0 })
+  emitQueue(project, st)
   return n
+}
+
+export function getQueue(project) { return queueState(stateFor(project)) }
+function emitQueue(project, st) {
+  const queue = changedQueue(st)
+  bus.emit({ type: "queue_state", project, queue, queued: queue.items.length })
+}
+export function mutateQueue(project, action, input) {
+  const st = stateFor(project)
+  const result = editQueue(st, action, input)
+  bus.emit({ type: "queue_state", project, queue: result.queue, queued: result.queue.items.length })
+  if (action === "resume") { st.suspWake?.(); void pump(project) }
+  return result
 }
 
 /**
@@ -111,6 +129,7 @@ export function beginExclusive(project) {
   st.busy = true
   const carry = st.queue.slice()
   st.queue.length = 0
+  emitQueue(project, st)
   return { carry }
 }
 
@@ -120,13 +139,17 @@ export function endExclusive(project, carry) {
   st.abort = null
   if (Array.isArray(carry) && carry.length) {
     st.queue = carry
-    setImmediate(() => pump(project))
+    emitQueue(project, st)
+    if (!st.queuePaused) setImmediate(() => pump(project))
   }
 }
 
 export function abort(project) {
   const st = states.get(project)
-  if (!st?.abort) return false
+  if (!st) return false
+  st.queuePaused = true
+  emitQueue(project, st)
+  if (!st.abort) return false
   if (!st.abort.signal.aborted) st.abort.abort()
   // 审批/提问挂起时 signal 叫不醒内核（内核 dispatch.mjs:302 权限 await 不接 signal）：
   // 把挂起的审批/提问就地落定——审批=拒绝、提问=停止应答，内核在最近的 signal 检查点抛
@@ -165,9 +188,10 @@ function applyMode(project, st, mode, { internal } = {}) {
   if (!internal && fastShown(st)) st.modeTouchedDuringFast = true
 }
 
-export function setMode(project, mode) {
+export function setMode(project, mode, { remember = true } = {}) {
   if (!MODES.includes(mode)) return false
   const st = stateFor(project)
+  if (remember) sessionPrefs.setMode(project, mode)
   applyMode(project, st, mode)
   return true
 }
@@ -293,6 +317,7 @@ export function snapshot() {
     active[dir] = {
       busy: st?.busy ?? false,
       queued: st?.queue.length ?? 0,
+      queue: getQueue(dir),
       mode: st?.mode ?? "suggest",
       fast: !!(st?.fastArmed || st?.fastActive),
       planMode: entry?.agent.planMode ?? false,
@@ -335,10 +360,14 @@ function shouldPrompt(st, fullName) {
 
 async function pump(project) {
   const st = stateFor(project)
-  if (st.busy || st.queue.length === 0) return
+  if (st.busy || st.queuePaused || st.queue.length === 0) return
   st.busy = true
+  st.runBad = false
   const job = st.queue.shift()
-  bus.emit({ type: "run_start", project, queued: st.queue.length, digest: false })
+  emitQueue(project, st)
+  st.runId = job.msgId ?? randomUUID()
+  st.runPreview = Array.from(job.text.replace(/\s+/g, " ").trim()).slice(0, 80).join("")
+  bus.emit({ type: "run_start", project, queued: st.queue.length, digest: false, runId: st.runId, userTextPreview: st.runPreview, userText: job.text })
 
   // 盲区消灭：abort 控制器与看门狗在一切 await 之前就位。getAgent 组装（MCP 连接、
   // memory/team 同步）可能长时间挂起，那段窗口里停止按钮曾是空操作（st.abort 为 null）、
@@ -361,6 +390,7 @@ async function pump(project) {
     const entry = await getAgent(project)
     agent = entry.agent
   } catch (err) {
+    st.runBad = true
     bus.emit({ type: "error", project, message: `agent 初始化失败：${err.message}` })
     finishTurn(project, st, agent, false)
     finishSession(project, st)
@@ -527,9 +557,7 @@ async function pump(project) {
     },
     // 压缩的「开始」是内核在摘要调用**之前**发的唯一信号（该调用按设计静默、无超时）——豁免窗口的
     // 依据；失败也是事件 ⇒ 打心跳（用户可见面零改：压缩失败仍不上屏，与 onCompress 一样只发成功面）
-    onCompressStart: () => { if (!st.dead) armCompressJob(st, Date.now()) },
-    onCompressFail: () => { if (!st.dead) { clearCompressJob(st); touch() } },
-    onCompress: () => { if (!st.dead) { clearCompressJob(st); touch(); bus.emit({ type: "compress", project }) } },
+    ...compressionCallbacks({ st, project, bus, armCompressJob, clearCompressJob, touch }),
     onTurnEnd: () => {
       if (st.dead) return
       touch()
@@ -657,7 +685,7 @@ function finishTurn(project, st, agent = null, digest = false, suspending = fals
     subagents.syncReports(project, agent)
     subagents.reconcilePool(project, agent)
   } catch { /* 子代理收尾失败不阻塞运行收尾 */ }
-  bus.emit({ type: "run_end", project, queued: st.queue.length, digest, suspending })
+  bus.emit({ type: "run_end", project, queued: st.queue.length, digest, suspending, runId: st.runId ?? null, userTextPreview: st.runPreview ?? "", normal: !digest && !suspending && !st.runBad })
 }
 
 /**
@@ -678,7 +706,7 @@ function finishSession(project, st) {
   }
   // 极速防御性清理（正常路径已在 runTurn 的轮末 finally 解除）：异常/早退路径不得留下脏值
   if (st.fastArmed || st.fastActive) endFastTurn(project, st)
-  if (st.queue.length > 0) setImmediate(() => pump(project))
+  if (!st.queuePaused && st.queue.length > 0) setImmediate(() => pump(project))
 }
 
 // ================= 看门狗 =================
@@ -735,7 +763,7 @@ function forceRelease(project, st) {
   // 极速解除的另一半（摘提醒）必须赶在弃用池项之前——被弃的 agent 活历史里仍留着本轮提醒
   if (st.fastArmed || st.fastActive) removeFastReminder(poolEntries().get(project)?.agent)
   poolEntries().delete(project) // 弃用卡死 agent；下个 run 会 getAgent 重建并从落盘会话恢复
-  const fresh = freshState()
+  const fresh = freshState(project)
   // 档位算法：本轮已死 ⇒ freshState 不继承 fast 两态（默认 false），但退出恢复要替它兑现——
   // 极速轮期间（**含「已武装、尚未轮首消费」那一小段**：武装时 st.mode 已被推成 full-auto）没被用户
   // 手点改档 ⇒ 恢复 modeBeforeFast（= 「设置里的档位」），否则保留 st.mode。

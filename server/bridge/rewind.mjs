@@ -422,13 +422,13 @@ async function restoreSession(cwd, record) {
   // 该记录当时还没有会话文件 = 回退到「会话开始之前」→ 清空会话（而不是原样留着）
   if (!record.hasSession || !existsSync(src)) return clearSessionToEmpty(t, cwd)
 
-  // 槽位模型：写回活动槽文件（无活动槽则落 1 号槽——内核下次保存会懒恢复清单元数据）
-  const sp = t.session.currentSessionFile(cwd) ?? t.session.slotPath(cwd, 1)
+  // 槽位模型：写回当前活动槽；写入、读取和 applySession 必须指向同一槽位。
+  const sp = t.session.slotPath(cwd, t.session.activeSlot(cwd))
   copyFileSync(src, sp)
   const data = await t.session.loadSession(cwd)
   const entry = poolEntries().get(cwd)
   if (entry && data) {
-    t.session.applySession(entry.agent, data)
+    t.session.applySession(entry.agent, data, { slot: t.session.activeSlot(cwd) })
     // 压缩基准与轮次计数随旧历史一起失效（否则下次运行会按旧上下文判断是否需要压缩）
     entry.agent._lastPromptTokens = null
     entry.agent._usageAtLen = null
@@ -448,8 +448,9 @@ async function restoreSession(cwd, record) {
  * 把会话彻底清空：直接把活动槽文件覆写为空会话（不新开槽位、不归档），
  * 同时重置内存中的 agent，使对话真正回到「一条消息都没有」的状态。
  */
-function clearSessionToEmpty(t, cwd) {
-  const sp = t.session.currentSessionFile(cwd) ?? t.session.slotPath(cwd, 1)
+async function clearSessionToEmpty(t, cwd) {
+  if (!Number.isInteger(t.session.activeSlot(cwd))) await t.session.newSession(cwd)
+  const sp = t.session.slotPath(cwd, t.session.activeSlot(cwd))
   // 空会话数据面 = 内核 newSession 的空槽形态（session-lifecycle）
   const empty = {
     version: 2, cwd, title: "", updatedAt: Date.now(), history: [], contextHistory: [],
@@ -553,11 +554,13 @@ export async function undoRollback(cwd) {
   let planMode = false
   if (entry.hasSession && existsSync(entry.sessionFile)) {
     const t = await loadThincoder()
-    copyFileSync(entry.sessionFile, t.session.sessionPath(cwd))
-    const data = t.session.loadSession(cwd)
+    if (!Number.isInteger(t.session.activeSlot(cwd))) await t.session.newSession(cwd)
+    const sp = t.session.slotPath(cwd, t.session.activeSlot(cwd))
+    copyFileSync(entry.sessionFile, sp)
+    const data = await t.session.loadSession(cwd)
     const pool = poolEntries().get(cwd)
     if (pool && data) {
-      t.session.applySession(pool.agent, data)
+      t.session.applySession(pool.agent, data, { slot: t.session.activeSlot(cwd) })
       pool.agent._lastPromptTokens = null
       pool.agent._usageAtLen = null
       pool.agent._turnsSinceTaskUpdate = 0

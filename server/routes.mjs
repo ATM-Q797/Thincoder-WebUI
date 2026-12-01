@@ -16,7 +16,8 @@ import * as runner from "./bridge/runner.mjs"
 import * as mcp from "./bridge/mcp.mjs"
 import * as skills from "./bridge/skills.mjs"
 import * as skillImport from "./bridge/skills-import.mjs"
-import { loadThincoder, poolEntries, runSlashCommand, getAgent, thinkingGet, thinkingSet } from "./bridge/thincoder.mjs"
+import { loadThincoder, poolEntries, runSlashCommand, getAgent, thinkingGet, thinkingSet, setSlotModel } from "./bridge/thincoder.mjs"
+import * as sessionPrefs from "./store/session-prefs.mjs"
 import * as sessions from "./bridge/sessions.mjs"
 import * as subagents from "./bridge/subagents.mjs"
 import { suggestFollowups } from "./bridge/suggest.mjs"
@@ -160,6 +161,12 @@ async function handleApi(req, res, url) {
 
     // ---- 状态与项目 ----
     if (p === "/api/state" && method === "GET") return json(res, 200, runner.snapshot())
+    if (p === "/api/completions" && method === "GET") return json(res, 200, bus.completionSnapshot(url.searchParams.get("cursor"), listProjects().map((p) => p.dir)))
+    if (p === "/api/queue" && method === "GET") {
+      const dir = normalizePath(url.searchParams.get("project") ?? "")
+      if (!runner.isKnownProject(dir)) return json(res, 403, { error: "项目未在白名单中" })
+      return json(res, 200, { queue: runner.getQueue(dir) })
+    }
 
     if (p === "/api/projects" && method === "GET") return json(res, 200, { projects: listProjects() })
     if (p === "/api/projects" && method === "POST") {
@@ -230,6 +237,16 @@ async function handleApi(req, res, url) {
       if (!msg) return json(res, 400, { error: "消息为空" })
       const msgId = runner.chat(dir, msg)
       return json(res, 202, { ok: true, msgId })
+    }
+    if (["/api/queue/remove", "/api/queue/reorder", "/api/queue/take", "/api/queue/resume"].includes(p) && method === "POST") {
+      const body = await readBody(req)
+      const dir = normalizePath(body.project)
+      if (!runner.isKnownProject(dir)) return json(res, 403, { error: "项目未在白名单中" })
+      try {
+        return json(res, 200, runner.mutateQueue(dir, p.split("/").pop(), body))
+      } catch (error) {
+        return json(res, error.status ?? 400, { error: error.message, queue: error.queue })
+      }
     }
     if (p === "/api/abort" && method === "POST") {
       const body = await readBody(req)
@@ -541,11 +558,43 @@ async function handleApi(req, res, url) {
       const body = await readBody(req)
       const name = String(body.name ?? "")
       const model = body.model == null ? null : String(body.model).trim()
+      const project = body.project == null ? null : normalizePath(body.project)
       const t = await loadThincoder()
       const cfg = t.config.loadConfig()
       if (!(cfg.providersList ?? []).some((x) => x.name === name)) return json(res, 404, { error: "供应商不存在" })
-      setActiveProvider(t, name, model) // model 缺省 = 渠道默认模型；给出 = 同一供应商任意模型（provider:model 复合主线）
+      setActiveProvider(t, name, model, project) // model 缺省 = 渠道默认模型；project 在场时同时记会话级模型意图
       return json(res, 200, { ok: true, activeProvider: name })
+    }
+    // ---- 输入框草稿（按项目 + 槽位持久化；切项目/切会话/关页面前由前端落盘） ----
+    if (p === "/api/draft" && method === "GET") {
+      const dir = requireProject(url, runner)
+      if (!dir) return json(res, 400, { error: "缺少或未添加的 project" })
+      const t = await loadThincoder()
+      const slotQ = url.searchParams.get("slot")
+      const slot = slotQ != null && Number.isFinite(Number(slotQ)) ? Number(slotQ) : activeSlotOf(t, dir)
+      return json(res, 200, { draft: slot != null ? sessionPrefs.getDraft(dir, slot) : "" })
+    }
+    if (p === "/api/draft" && method === "PUT") {
+      const body = await readBody(req)
+      const dir = normalizePath(body.project)
+      if (!runner.isKnownProject(dir)) return json(res, 400, { error: "缺少或未添加的 project" })
+      const text = typeof body.draft === "string" ? body.draft : ""
+      if (text.length > 100000) return json(res, 400, { error: "草稿过长（>100KB），已忽略保存" })
+      const t = await loadThincoder()
+      const slotQ = body.slot
+      const slot = slotQ != null && Number.isFinite(Number(slotQ)) ? Number(slotQ) : activeSlotOf(t, dir)
+      if (slot == null) return json(res, 200, { ok: true, saved: false })
+      sessionPrefs.setDraft(dir, slot, text)
+      return json(res, 200, { ok: true, saved: true })
+    }
+    if (p === "/api/model/slot" && method === "POST") {
+      const body = await readBody(req)
+      const dir = normalizePath(body.project)
+      if (!runner.isKnownProject(dir)) return json(res, 403, { error: "项目未在白名单中" })
+      if (!setSlotModel(dir, String(body.name ?? ""), body.model == null ? null : String(body.model))) {
+        return json(res, 400, { error: "切换会话模型失败" })
+      }
+      return json(res, 200, { ok: true })
     }
     // ---- 思考程度（/think 等价面：读状态+档位枚举 / 设档；桥接层复用内核 applyThink） ----
     if (p === "/api/thinking" && method === "GET") {
@@ -1142,6 +1191,11 @@ function requireProject(url, runnerRef) {
   return runnerRef.isKnownProject(dir) ? dir : null
 }
 
+/** 当前活动槽位（草稿/模型意图按项目+槽位键控） */
+function activeSlotOf(t, dir) {
+  try { return t.session.activeSlot(dir) } catch { return null }
+}
+
 /**
  * 技能接口的项目口径（/api/skills*）：
  * - layer 只认 project / user，其余（含缺省）→ 400
@@ -1294,7 +1348,7 @@ function upsertProvider(t, { name, baseURL, apiKey, model }) {
  *  不是某个固定出厂值；磁盘 providers[].model 与池内条目一并更新，供应商行 / 顶栏菜单 /
  *  胶囊三处显示自动一致，重启后也一致。原「只改 defaultModel、渠道条目不动」的方案会让
  *  渠道行与顶栏选项停在旧模型（三处显示分叉），已废。 */
-export function setActiveProvider(t, name, model = null) {
+export function setActiveProvider(t, name, model = null, project = null) {
   const rawConfig = t.config.loadConfig()
   const found = (rawConfig.providers ?? []).find((x) => x.name === name)
   if (!found) throw new Error("供应商不存在")
@@ -1314,6 +1368,7 @@ export function setActiveProvider(t, name, model = null) {
     entry.agent.activeProvider = name
     entry.agent.activeModel = effModel
   }
+  if (project) setSlotModel(project, name, effModel)
 }
 
 // ================= 子代理模型（探索 / 编码 / 审阅） =================

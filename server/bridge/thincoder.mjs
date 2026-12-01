@@ -1,7 +1,7 @@
 /**
  * bridge/thincoder.mjs — thincoder 模块加载 + 每项目 agent 实例池
  *
- * 适配内核 0.12.x（本体拆入依赖包 @thincoder/core，thincoder 本包只剩 cli/tui/acp 薄壳）：
+ * 适配内核 0.12.84 / core 0.11.5（本体拆入依赖包 @thincoder/core，thincoder 本包只剩 cli/tui/acp 薄壳）：
  * - 对内核的唯一适配面：全部内核 import 收敛在本文件，升级 thincoder 只改这里
  * - 模块路径按 core 新布局映射（checkpoint→git/checkpoint、provider→provider/index、
  *   repomap→tools/repomap、gitmem→git/gitmem；session 拆为 session/session-lifecycle/session-slots）
@@ -18,8 +18,9 @@ import { createRequire } from "node:module"
 import { execSync } from "node:child_process"
 import { existsSync, readFileSync, statSync, readdirSync } from "node:fs"
 import { join, dirname, basename } from "node:path"
-import { pathToFileURL } from "node:url"
+import { pathToFileURL, fileURLToPath } from "node:url"
 import { enabledOnly, absorbNewServers } from "../store/mcp-prefs.mjs"
+import * as sessionPrefs from "../store/session-prefs.mjs"
 
 const require = createRequire(import.meta.url)
 
@@ -34,7 +35,7 @@ let tc = null // 模块集合缓存
  *  ⇒ 运行期它必须与 `agent.providers`、`config.providers` 保持**同一数组**（装配期的别名不变量，
  *  见 `core/config.mjs` 的 `merged.providersList = merged.providers`）；池内换表时由
  *  `routes.mjs` 的 `setPoolProviderTable` 复位。 */
-const DERIVED_CONFIG_KEYS = ["provider", "providersList", "providerInvalidReason", "providerState", "providerStateReason", "advisor"]
+const DERIVED_CONFIG_KEYS = ["provider", "providersList", "providersDropped", "providerInvalidReason", "providerState", "providerStateReason", "advisor"]
 
 /** 解析 @thincoder/core 安装目录：优先本地 node_modules，回退全局 thincoder 内嵌 */
 function resolveCoreDir() {
@@ -57,6 +58,58 @@ function thincoderVersion() {
   return "unknown"
 }
 
+/** WebUI 自身版本号（客户端身份头用） */
+function webuiVersion() {
+  try {
+    const p = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../package.json"), "utf8"))
+    return p.version ?? "0.0.0"
+  } catch {
+    return "0.0.0"
+  }
+}
+
+/** 本版 WebUI 验证过的内核组合；升级时改这里。in-process 路线高于上限拒绝启动。 */
+const SUPPORTED_KERNEL = { cli: "0.12.84", core: "0.11.5" }
+
+/** 读内核版本号（core 包清单；thincoderVersion 读的是薄壳） */
+function coreVersion(dir) {
+  try {
+    return JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version ?? "unknown"
+  } catch {
+    return "unknown"
+  }
+}
+
+function assertKernelPair(cli, core) {
+  if (cli !== SUPPORTED_KERNEL.cli || core !== SUPPORTED_KERNEL.core) {
+    throw new Error(
+      `内核版本不在本版 WebUI 已验证组合内：当前 thincoder ${cli} / core ${core}，` +
+      `要求 ${SUPPORTED_KERNEL.cli} / ${SUPPORTED_KERNEL.core}。` +
+      "请安装匹配版本，或升级 WebUI 的适配层。"
+    )
+  }
+}
+
+/** 启动自检：适配面必需函数缺一即拒绝启动，避免运行到某个按钮才炸。 */
+const REQUIRED_SURFACE = [
+  ["agent", "runAgent"],
+  ["agent", "createAgent"],
+  ["config", "loadConfig"],
+  ["config", "parseModelRef"],
+  ["tools", "assembleBuiltinTools"],
+  ["session", "loadSession"],
+  ["session", "applySession"],
+  ["mcp", "connectMcpServer"],
+  ["provider", "chat"],
+]
+
+function assertRequiredSurface(t) {
+  const missing = REQUIRED_SURFACE
+    .filter(([group, name]) => typeof t[group]?.[name] !== "function")
+    .map(([group, name]) => `${group}.${name}`)
+  if (missing.length) throw new Error(`内核适配面缺少必需函数：${missing.join("、")}`)
+}
+
 function execGlobalRoot() {
   try { return join(execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()) } catch { return "" }
 }
@@ -66,7 +119,7 @@ export async function loadThincoder() {
   if (tc) return tc
   const dir = resolveCoreDir()
   const url = (f) => pathToFileURL(join(dir, f)).href
-  const [agent, config, configIo, memory, tools, session, sessionLifecycle, sessionSlots, checkpoint, embedding, mcp, provider, gitmem, rules, proxy, editDiff, shared, relayPrefix, suspCore, asyncDiscard, subagentAsync, consultCore, asyncSettle, parentChannel, skillsCore] = await Promise.all([
+  const [agent, config, configIo, memory, tools, session, sessionLifecycle, sessionSlots, checkpoint, embedding, mcp, provider, gitmem, rules, proxy, editDiff, shared, relayPrefix, suspCore, asyncDiscard, subagentAsync, consultCore, asyncSettle, parentChannel, skillsCore, clientIdentity] = await Promise.all([
     import(url("agent.mjs")),
     import(url("config.mjs")),
     import(url("config-io.mjs")),
@@ -102,6 +155,7 @@ export async function loadThincoder() {
     // WebUI 零重实现（见 bridge/skills.mjs）。可选导入（.catch → null，同 relay/consult 先例）：
     // 旧内核缺此模块 ⇒ 该面整体为 null ⇒ 技能路由回 501，其余功能照旧。
     import(url("skills.mjs")).catch(() => null),
+    import(url("client-identity.mjs")),
   ])
 
   // saveConfig 兼容层：旧语义（cfg 整对象覆盖落盘）→ 新 writeConfigAtomic（新鲜读 + mtime 门控）。
@@ -168,7 +222,12 @@ export async function loadThincoder() {
   const applySessionAligned = (agent, data, opts = {}) => {
     const switched = sessionLifecycle.applySession(agent, data, opts)
     const cfg = config.loadConfig()
-    const r = config.parseModelRef(cfg.defaultModel, cfg.providersList)
+    const slot = opts.slot ?? activeSlot(agent.cwd)
+    const override = slot != null ? sessionPrefs.getModel(agent.cwd, slot) : null
+    const chosen = override
+      ? (cfg.providersList ?? []).find((p) => p.name === override.provider) ?? null
+      : null
+    const r = chosen ? { ok: true, provider: chosen, model: override.model ?? chosen.model } : config.parseModelRef(cfg.defaultModel, cfg.providersList)
     if (r.ok) {
       agent.activeProvider = r.provider.name
       agent.activeModel = r.model
@@ -215,6 +274,9 @@ export async function loadThincoder() {
     : null
 
   const version = thincoderVersion()
+  const core = coreVersion(dir)
+  assertKernelPair(version, core)
+  clientIdentity.setClientIdentity({ surface: "server", version: webuiVersion() })
   // 审批 diff 引擎注入缝：edit 预览复用内核 computeEditEntry（三形态共用判定/应用内核），
   // 预览语义 = 执行语义。注入失败（旧内核）→ diff 引擎保持内置保守预览，功能不降级。
   try {
@@ -222,7 +284,7 @@ export async function loadThincoder() {
     if (editDiff && shared) attachCoreEditHelpers({ computeEditEntry: editDiff.computeEditEntry, normalizeEOL: shared.normalizeEOL })
   } catch { /* diff.mjs 不可用是集成异常，runner 会立即暴露——此处不掩盖 */ }
   tc = {
-    dir, version,
+    dir, version, coreVersion: core,
     agent, config: { ...config, saveConfig },
     memory,
     tools: { builtinTools: tools.builtinTools, assembleBuiltinTools: tools.assembleBuiltinTools },
@@ -267,6 +329,7 @@ export async function loadThincoder() {
     // 单字段补丁走 configIo.writeConfigAtomic 直调——磁盘新鲜读，不整写）
     configIo,
   }
+  assertRequiredSurface(tc)
   return tc
 }
 
@@ -478,10 +541,12 @@ function teamConfig(cfg, config) {
 /** provider 是否已配 key（前端展示"未配置"引导用） */
 export function providerStatus(entry) {
   const p = entry.agent.provider ?? {}
+  const slot = entry.projectDir ? tc?.session.activeSlot(entry.projectDir) : null
   return {
     configured: Boolean(p.apiKey),
     provider: p.name ?? null,
     model: p.model ?? null,
+    modelOverride: entry.projectDir && slot != null ? sessionPrefs.getModel(entry.projectDir, slot) : null,
     baseURL: p.baseURL ?? null,
     providers: (entry.agent.providers ?? []).map((x) => ({ name: x.name, model: x.model })),
     activeProvider: entry.agent.activeProvider ?? null,
@@ -502,6 +567,8 @@ export function switchProvider(projectDir, name) {
   entry.agent.provider = { ...p }
   entry.agent.activeProvider = p.name
   entry.agent.activeModel = p.model ?? null
+  const slot = tc?.session.activeSlot(projectDir)
+  if (slot != null) sessionPrefs.setModel(projectDir, slot, p.name, p.model ?? null)
   const t = tc
   if (t) {
     try {
@@ -510,6 +577,21 @@ export function switchProvider(projectDir, name) {
       t.config.saveConfig(cfg)
     } catch { /* 落盘失败不影响运行时切换 */ }
   }
+  return true
+}
+
+/** 会话级模型切换：只改该 (项目, 槽位) 的意图标记，不动 config.defaultModel */
+export function setSlotModel(projectDir, name, model = null) {
+  const entry = pool.get(projectDir)
+  if (!entry) return false
+  const p = entry.agent.providers?.find((x) => x.name === name)
+  if (!p) return false
+  const eff = model ?? p.model ?? null
+  entry.agent.provider = { ...p, model: eff }
+  entry.agent.activeProvider = p.name
+  entry.agent.activeModel = eff
+  const slot = tc?.session.activeSlot(projectDir)
+  if (slot != null) sessionPrefs.setModel(projectDir, slot, p.name, eff)
   return true
 }
 

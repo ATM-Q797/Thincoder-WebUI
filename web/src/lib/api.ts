@@ -33,6 +33,7 @@ import type {
   TimelineItem,
   UsageStats,
 } from "./types"
+import type { QueueState, QueueVersion } from "./messageQueue"
 
 export class ApiError extends Error {
   constructor(public status: number, msg: string) {
@@ -72,6 +73,13 @@ export const api = {
     request<{ provider: ProviderStatus }>("/api/open", { method: "POST", body: JSON.stringify({ project }) }),
   chat: (project: string, text: string) =>
     request<{ ok: boolean; msgId: string }>("/api/chat", { method: "POST", body: JSON.stringify({ project, text }) }),
+  queue: (project: string) => request<{ queue: QueueState }>(`/api/queue?project=${encodeURIComponent(project)}`),
+  draft: (project: string, slot?: number | null) =>
+    request<{ draft: string }>(`/api/draft?project=${encodeURIComponent(project)}${slot != null ? `&slot=${slot}` : ""}`),
+  saveDraft: (project: string, draft: string, slot?: number | null) =>
+    request<{ ok: boolean; saved: boolean }>("/api/draft", { method: "PUT", body: JSON.stringify({ project, draft, slot }) }),
+  mutateQueue: (project: string, action: "remove" | "reorder" | "take" | "resume", version: QueueVersion, input: Record<string, unknown> = {}) =>
+    request<{ queue: QueueState; text?: string }>(`/api/queue/${action}`, { method: "POST", body: JSON.stringify({ project, ...version, ...input }) }),
   abort: (project: string) => request("/api/abort", { method: "POST", body: JSON.stringify({ project }) }),
   setMode: (project: string, mode: ApprovalMode) =>
     request("/api/mode", { method: "POST", body: JSON.stringify({ project, mode }) }),
@@ -114,8 +122,8 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ name }),
     }),
-  setActiveProvider: (name: string, model?: string) =>
-    request("/api/config/active", { method: "POST", body: JSON.stringify({ name, model }) }),
+  setActiveProvider: (name: string, model?: string, project?: string) =>
+    request("/api/config/active", { method: "POST", body: JSON.stringify({ name, model, project }) }),
   testProvider: (name: string) =>
     request<{ ok: boolean; models?: string[]; error?: string; reason?: string }>("/api/config/test", {
       method: "POST",

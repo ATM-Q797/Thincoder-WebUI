@@ -64,7 +64,7 @@
 
 ## 环境要求
 
-- **Node.js ≥ 22.5**
+- **Node.js ≥ 24**
 - [thincoder](https://gitee.com/shanghai-xinbo/thincoder) 内核（通过 npm 依赖自动安装，无需全局安装）
 - 现代浏览器（Chrome / Edge / Safari / Firefox 均可）
 

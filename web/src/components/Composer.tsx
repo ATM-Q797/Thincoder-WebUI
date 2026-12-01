@@ -4,6 +4,8 @@ import { SLASH_COMMANDS, type SlashCommand } from "../lib/commands"
 import type { SkillsResponse } from "../lib/types"
 import DirPicker from "./DirPicker"
 import Tooltip from "./Tooltip"
+import MessageQueue from "./MessageQueue"
+import type { QueueState, QueueVersion } from "../lib/messageQueue"
 
 interface Props {
   disabled: boolean
@@ -12,6 +14,8 @@ interface Props {
   /** 挂起会话中（后台池仍 live）：停止键让位给发送键——挂起期输入开放且优先执行（D1） */
   suspended: boolean
   queued: number
+  queue?: QueueState
+  onQueueAction?: (project: string, action: "remove" | "reorder" | "take" | "resume", version: QueueVersion, input?: Record<string, unknown>) => Promise<{ queue: QueueState; text?: string }>
   /** 极速模式（单轮）——武装中或本轮正在跑：true 时输入框上方显示徽标 */
   fast: boolean
   /** 徽标 × 的回调：取消极速武装（走服务端同一条 `/fast` 切换命令，不经本组件的发送路径） */
@@ -23,15 +27,26 @@ interface Props {
   prefill?: { text: string } | null
   /** 预填是「一次性交接」：取用后立刻通知父层清空，否则下次挂载会把过期文本重新倒进输入框 */
   onPrefillTaken: () => void
+  /** 会话草稿：null = 正在加载；string = 已加载（含空串） */
+  draftSeed?: string | null
+  onDraftChange?: (text: string) => void
 }
 
 /** 输入区：Claude 风格 —— 圆润浮起输入框 + 珊瑚色发送键；键入 / 弹出斜线命令菜单 */
-export default function Composer({ disabled, disabledReason, running, suspended, queued, fast, onFastCancel, project, onSubmit, onAbort, prefill, onPrefillTaken }: Props) {
+export default function Composer({ disabled, disabledReason, running, suspended, queued, queue, onQueueAction, fast, onFastCancel, project, onSubmit, onAbort, prefill, onPrefillTaken, draftSeed, onDraftChange }: Props) {
   const [text, setText] = useState("")
   const [menuOpen, setMenuOpen] = useState(true)
   const [sel, setSel] = useState(0)
   const ref = useRef<HTMLTextAreaElement>(null)
   const [pickingFile, setPickingFile] = useState(false)
+
+  const takeQueued = async (item: { msgId: string; text: string }, operationId: string) => {
+    if (!project || !queue || !onQueueAction) return
+    const result = await onQueueAction(project, "take", queue, { msgId: item.msgId, operationId })
+    if (typeof result.text === "string" && result.text) {
+      setText((prev) => (prev ? `${prev}\n${result.text}` : result.text!))
+    }
+  }
   /** 「＋」菜单（用户裁定 2026-09-27：一类功能变两类——插文件路径 / 载入技能） */
   const [addOpen, setAddOpen] = useState(false)
   /** 「＋」菜单的层级：一级两项（插路径 / 调技能），二级才是技能清单（用户裁定 2026-09-28） */
@@ -39,6 +54,15 @@ export default function Composer({ disabled, disabledReason, running, suspended,
   /** 可载入的技能 = 内核合并结果里的 effective（就是 agent 真能看到的那些；遮蔽行不会进来） */
   const [skills, setSkills] = useState<SkillsResponse["effective"] | null>(null)
   const [skillsErr, setSkillsErr] = useState<string | null>(null)
+  const draftHydrated = useRef(false)
+  useEffect(() => {
+    if (draftSeed == null) { draftHydrated.current = false; return }
+    setText(draftSeed)
+    draftHydrated.current = true
+  }, [draftSeed])
+  useEffect(() => {
+    if (draftHydrated.current) onDraftChange?.(text)
+  }, [text, onDraftChange])
 
   /** 把一段文本插到光标处（「＋」两条入口共用同一套光标/选区处理） */
   const insertSnippet = (snippet: string) => {
@@ -225,6 +249,10 @@ export default function Composer({ disabled, disabledReason, running, suspended,
               </span>
             </Tooltip>
           </div>
+        )}
+
+        {project && queue && onQueueAction && queue.items.length > 0 && (
+          <MessageQueue project={project} queue={queue} action={onQueueAction} onReturn={takeQueued} />
         )}
 
         <div

@@ -24,6 +24,12 @@ import TMark from "./components/TMark"
 import { getInitialTheme, applyTheme, type Theme } from "./lib/theme"
 import { unlockAudio, playSound, shouldRingDone } from "./lib/sound"
 import { parseSlash } from "./lib/commands"
+import { newerQueue, type QueueState, type QueueVersion } from "./lib/messageQueue"
+import { compressionProgressText } from "./lib/compressionProgress"
+import { useNotifications } from "./lib/useNotifications"
+import { useUnreadIndicators } from "./lib/useUnreadIndicators"
+import { setDesiredPageTitle } from "./lib/pageTitle"
+import { CompletionChannel, startCompletionPolling, type CompletionRecord, type CompletionState } from "./lib/completionChannel"
 
 let uidCounter = 0
 const uid = () => `i${Date.now().toString(36)}_${(uidCounter++).toString(36)}`
@@ -85,8 +91,26 @@ export default function App() {
   const itemsRef = useRef<TimelineItem[]>([])
   const streamIdRef = useRef<string | null>(null)
   const [pending, setPending] = useState<PendingRequest[]>([])
+  const [notificationsReady, setNotificationsReady] = useState(false)
+  const selectProjectRef = useRef<(dir: string) => void>(() => {})
+  const notifications = useNotifications(
+    pending,
+    projects,
+    notificationsReady,
+    (req) => { if (req?.project) selectProjectRef.current(req.project) },
+    (target) => { if (target?.project) selectProjectRef.current(target.project) },
+  )
   const [running, setRunning] = useState(false)
   const [queued, setQueued] = useState(0)
+  const [draftSeed, setDraftSeed] = useState<string | null>(null)
+  const draftTimer = useRef<number | null>(null)
+  const [queueMap, setQueueMap] = useState<Record<string, QueueState>>({})
+  const queueMapRef = useRef<Record<string, QueueState>>({})
+  const acceptQueue = (dir: string, queue: QueueState) => {
+    queueMapRef.current = { ...queueMapRef.current, [dir]: newerQueue(queueMapRef.current[dir], queue) }
+    setQueueMap(queueMapRef.current)
+    if (projectRef.current === dir) setQueued(queueMapRef.current[dir].items.length)
+  }
   const [mode, setModeState] = useState<ApprovalMode>("suggest")
   // 极速模式（单轮，`/fast`）：武装中或本轮正在跑（语义见 lib/commands.ts 与 Composer 徽标）；
   // 只认服务端的 fast 事件与快照（前端不做任何猜测性复位）
@@ -140,6 +164,7 @@ export default function App() {
   const [pickingDir, setPickingDir] = useState(false)
   const viewRef = useRef<View>("chat")
   viewRef.current = view
+  const unread = useUnreadIndicators(project, view === "chat", () => ({ project: projectRef.current, chat: viewRef.current === "chat" }))
 
   // 左右面板（可关闭，状态持久化）
   const initialPanels = useRef(readPanels())
@@ -206,7 +231,13 @@ export default function App() {
 
   // ---------- 事件处理 ----------
 
+  const completionChannelRef = useRef<CompletionChannel | null>(null)
   const handleEvent = (ev: ServerEvent) => {
+    const ce = ev as ServerEvent & { completion?: CompletionRecord; completionState?: CompletionState }
+    if (ce.completion) completionChannelRef.current?.live(ce.completion)
+    else unread.observe(ev)
+    if (ev.type === "snapshot" && ce.completionState) completionChannelRef.current?.accept(ce.completionState, true)
+    if (ev.type === "snapshot") setNotificationsReady(true)
     if (ev.type === "snapshot") {
       const snap = ev as unknown as Snapshot & ServerEvent
       setProjects(snap.projects)
@@ -232,6 +263,7 @@ export default function App() {
         const st = snap.active[cur]
         setRunning(st?.busy ?? false)
         setQueued(st?.queued ?? 0)
+        if (st?.queue) acceptQueue(cur, st.queue)
         if (st?.mode) setModeState(st.mode)
         setFastState(Boolean(st?.fast))
         setPlanMode(Boolean(st?.planMode))
@@ -473,8 +505,16 @@ export default function App() {
         }))
         break
       }
+      case "compress_progress": {
+        const text = compressionProgressText(ev)
+        if (text) notice("info", text)
+        break
+      }
       case "compress":
         notice("info", "上下文过长，内核已自动压缩（早期对话由 LLM 摘要）")
+        break
+      case "queue_state":
+        if (ev.project && ev.queue) acceptQueue(String(ev.project), ev.queue as QueueState)
         break
       case "queued":
         setQueued(Number(ev.queued ?? 0))
@@ -623,6 +663,25 @@ export default function App() {
   // ---------- SSE 订阅 ----------
 
   useEffect(() => {
+    const channel = new CompletionChannel(
+      (record) => {
+        unread.completeRecorded(record.project, record.runId, record)
+        notifications.complete(record.project, record.userTextPreview, record.runId, false, true)
+      },
+      (project) => {
+        unread.observe({ type: "session_changed", project, ts: Date.now() })
+        if (project === projectRef.current) hydrateHistory(project)
+      },
+      (record) => unread.seedRecorded(record.project, record.runId, record)
+    )
+    completionChannelRef.current = channel
+    const polling = startCompletionPolling(channel, async (cursor, signal) => {
+      const response = await fetch("/api/completions" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { signal, cache: "no-store" })
+      if (!response.ok) throw new Error(`completion query: ${response.status}`)
+      const state = (await response.json()) as CompletionState
+      unread.setProjects(Object.keys(state.generations))
+      return state
+    }, (error) => console.warn("Completion recovery unavailable", error))
     const es = new EventSource("/api/events")
     es.onmessage = (e) => {
       try {
@@ -631,10 +690,9 @@ export default function App() {
         /* 忽略坏事件 */
       }
     }
-    es.onerror = () => {
-      /* EventSource 自动重连；401 时由初始化检查兜底 */
-    }
-    return () => es.close()
+    es.onopen = () => { void polling.poll() }
+    es.onerror = () => { void polling.poll() }
+    return () => { es.close(); polling.dispose(); completionChannelRef.current = null }
   }, [])
 
   // ---------- 初始化 ----------
@@ -716,14 +774,18 @@ export default function App() {
       .catch((e) => notice("error", `打开项目失败：${e.message}`))
   }
 
+  selectProjectRef.current = selectProject
+
   /** M2：从服务端重建时间线（恢复会话 / 刷新页面均走这里）。after 在水合落地后执行，保证提示不被覆盖 */
   const hydrateHistory = (dir: string, after?: () => void) => {
+    const epoch = unread.invalidate()
     api
       .history(dir)
       .then((r) => {
         if (projectRef.current !== dir) return
         closeStream() // 水合会整体替换时间线：先把在途那段落定（失败路径不进这里，残条由收尾事件兜底）
         commit(r.items)
+        unread.hydrated(dir, epoch)
         after?.()
       })
       .catch(() => {})
@@ -773,10 +835,15 @@ export default function App() {
     }
   }
 
-  const switchSession = async (slot: number) => {
-    if (!project) return
+  const switchSession = async (dir: string, slot: number) => {
     try {
-      await api.switchSession(project, slot)
+      await api.switchSession(dir, slot)
+      if (dir !== projectRef.current) {
+        selectProject(dir)
+        return
+      }
+      setDraftSeed(null)
+      api.draft(dir).then((r) => setDraftSeed(r.draft)).catch(() => setDraftSeed(""))
       setTasks([])
       setPlanMode(false)
       setSessionsTick((t) => t + 1)
@@ -785,11 +852,10 @@ export default function App() {
     }
   }
 
-  const deleteSessionSlot = async (slot: number) => {
-    if (!project) return
+  const deleteSessionSlot = async (dir: string, slot: number) => {
     if (!window.confirm(`删除归档 #${slot}？该存档会被永久移除（当前会话不受影响）。`)) return
     try {
-      await api.deleteSessionSlot(project, slot)
+      await api.deleteSessionSlot(dir, slot)
       setSessionsTick((t) => t + 1)
       notice("info", `已删除归档 #${slot}`)
     } catch (e) {
@@ -908,6 +974,21 @@ export default function App() {
     if (project) api.abort(project).catch(() => {})
   }
 
+  const mutateQueue = async (dir: string, action: "remove" | "reorder" | "take" | "resume", version: QueueVersion, input: Record<string, unknown> = {}) => {
+    const result = await api.mutateQueue(dir, action, version, input)
+    acceptQueue(dir, result.queue)
+    return result
+  }
+
+  const saveDraft = (text: string) => {
+    const dir = projectRef.current
+    if (!dir) return
+    if (draftTimer.current) window.clearTimeout(draftTimer.current)
+    draftTimer.current = window.setTimeout(() => {
+      api.saveDraft(dir, text).catch(() => {})
+    }, 400)
+  }
+
   const changeMode = (m: ApprovalMode) => {
     if (!project) return
     setModeState(m)
@@ -994,6 +1075,25 @@ export default function App() {
     refreshThinking()
   }, [project, refreshThinking])
 
+  // 页面标题跟随当前项目（目录名）与未读数
+  useEffect(() => {
+    const name = project ? (project.split(/[\\/]/).filter(Boolean).pop() || project) : ""
+    const count = project ? unread.counts[project] ?? 0 : 0
+    setDesiredPageTitle(name ? (count > 0 ? `(${count}) ${name}` : name) : "thincoder-webui")
+  }, [project, unread.counts])
+
+  // 项目白名单变化时同步未读控制器（新增项目 / 移除项目）
+  useEffect(() => {
+    if (!project) { setDraftSeed(null); return }
+    let cancelled = false
+    setDraftSeed(null)
+    api.draft(project)
+      .then((r) => { if (!cancelled) setDraftSeed(r.draft) })
+      .catch(() => { if (!cancelled) setDraftSeed("") })
+    return () => { cancelled = true }
+  }, [project])
+  useEffect(() => { unread.setProjects(projects) }, [projects])
+
   // ---------- 渲染 ----------
 
   if (authed === null) {
@@ -1046,8 +1146,8 @@ export default function App() {
         <HistoryPanel
           projects={projects}
           project={project}
-          running={occupied}
           busyMap={busyMap}
+          unreadMap={unread.counts}
           refreshTick={sessionsTick}
           onClose={() => setShowHistory(false)}
           onSelectProject={selectProject}
@@ -1087,7 +1187,7 @@ export default function App() {
               onOpenSettings={() => setView("settings")}
               onSwitchProvider={(name) => {
                 api
-                  .setActiveProvider(name)
+                  .setActiveProvider(name, undefined, project ?? undefined)
                   .then(() => refreshProvider())
                   .catch((e) => notice("error", `切换模型失败：${e instanceof Error ? e.message : String(e)}`))
               }}
@@ -1176,12 +1276,16 @@ export default function App() {
                   running={running}
                   suspended={suspended}
                   queued={queued}
+                  queue={project ? queueMap[project] : undefined}
+                  onQueueAction={mutateQueue}
                   onSubmit={send}
                   onAbort={stop}
                   fast={fast}
                   onFastCancel={cancelFast}
                   project={project}
                   prefill={prefill} onPrefillTaken={() => setPrefill(null)}
+                  draftSeed={draftSeed}
+                  onDraftChange={saveDraft}
                 />
               </div>
 
@@ -1213,7 +1317,7 @@ export default function App() {
             }}
           />
         )}
-        {view === "settings" && <SettingsPage onProviderChanged={refreshProvider} />}
+        {view === "settings" && <SettingsPage notifications={notifications} onProviderChanged={refreshProvider} />}
         {view === "about" && <AboutPage />}
       </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { api } from "../lib/api"
 import type { SessionListInfo } from "../lib/types"
 import Tooltip from "./Tooltip"
@@ -6,17 +6,18 @@ import Tooltip from "./Tooltip"
 interface Props {
   projects: string[]
   project: string | null
-  running: boolean
-  /** 各项目运行状态（跨项目并行时，运行中的项目行显示指示器） */
+  /** 各项目运行状态（跨项目并行时，运行中的项目行显示指示器；会话门禁按本项目这一格判定） */
   busyMap: Record<string, boolean>
-  /** 外部刷新驱动（会话操作 / rewound 事件后 +1，立即重拉列表） */
+  /** Unread normal replies for each project's current session only. */
+  unreadMap: Record<string, number>
+  /** 外部刷新驱动（会话操作 / rewound 事件后 +1，立即重拉**已加载过**项目的列表） */
   refreshTick: number
   onClose: () => void
   onSelectProject: (dir: string) => void
   onAddProject: () => void
   onNew: (dir: string) => void
-  onSwitch: (slot: number) => void
-  onDelete: (slot: number) => void
+  onSwitch: (dir: string, slot: number) => void
+  onDelete: (dir: string, slot: number) => void
   onRemove: (dir: string) => void
 }
 
@@ -39,12 +40,12 @@ const relTime = (ts: number | null | undefined) => {
   return new Date(ts).toLocaleDateString()
 }
 
-/** 左侧面板：项目分组 + 历史会话列表（当前会话 + 归档槽位） */
+/** 左侧面板：项目分组 + 历史会话列表（每个项目各自一份「当前会话 + 归档槽位」，展开即显示） */
 export default function HistoryPanel({
   projects,
   project,
-  running,
   busyMap,
+  unreadMap,
   refreshTick,
   onClose,
   onSelectProject,
@@ -54,33 +55,49 @@ export default function HistoryPanel({
   onDelete,
   onRemove,
 }: Props) {
-  const [info, setInfo] = useState<SessionListInfo | null>(null)
-  const [err, setErr] = useState<string | null>(null)
+  // 会话清单按项目缓存：一个项目一格，展开即（懒）加载，各项目数据互不串台
+  const [infoMap, setInfoMap] = useState<Record<string, SessionListInfo>>({})
+  const [errMap, setErrMap] = useState<Record<string, string | null>>({})
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
+  /** 已加载过的项目目录（决定 refreshTick 刷哪些）；只驱动拉取决策，不参与渲染 */
+  const loadedRef = useRef<string[]>([])
+  const tickRef = useRef(refreshTick)
+  const busyRef = useRef<Record<string, boolean>>({})
 
-  const load = () => {
-    if (!project) {
-      setInfo(null)
-      return
-    }
+  /** 拉一个项目的会话清单，结果只写它自己的缓存格（失败只落该项目的错误态） */
+  const load = (dir: string) => {
+    if (!loadedRef.current.includes(dir)) loadedRef.current = [...loadedRef.current, dir]
     api
-      .sessions(project)
+      .sessions(dir)
       .then((r) => {
-        setInfo(r)
-        setErr(null)
+        setInfoMap((m) => ({ ...m, [dir]: r }))
+        setErrMap((m) => ({ ...m, [dir]: null }))
       })
-      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .catch((e) => setErrMap((m) => ({ ...m, [dir]: e instanceof Error ? e.message : String(e) })))
   }
 
-  useEffect(load, [project, refreshTick])
-
-  // 运行结束后刷新一次（消息数/预览会变）
+  // 懒加载 + 刷新：展开（默认展开）且没拉过的项目拉一次；refreshTick 变化时重拉**已加载过**的全部项目
   useEffect(() => {
-    if (!running) load()
+    // 项目被移除：丢掉它的加载标记与刷新资格（重新加入按未加载处理，重新取数）
+    loadedRef.current = loadedRef.current.filter((dir) => projects.includes(dir))
+    if (tickRef.current !== refreshTick) {
+      tickRef.current = refreshTick
+      for (const dir of loadedRef.current) load(dir)
+    }
+    for (const dir of projects) if (!collapsed[dir] && !loadedRef.current.includes(dir)) load(dir)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running])
+  }, [projects, collapsed, refreshTick])
 
-  const total = useMemo(() => (info ? info.slots.length + (info.current.msgs > 0 ? 1 : 0) : 0), [info])
+  // 某项目运行结束（本行忙态 true→false）：消息数与预览会变，刷新它自己的列表
+  useEffect(() => {
+    const prev = busyRef.current
+    busyRef.current = { ...busyMap }
+    for (const dir of projects) if (prev[dir] && !busyMap[dir] && loadedRef.current.includes(dir)) load(dir)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busyMap, projects])
+
+  const cur = project ? infoMap[project] : undefined
+  const total = useMemo(() => (cur ? cur.slots.length + (cur.current.msgs > 0 ? 1 : 0) : 0), [cur])
 
   const toggle = (key: string) => setCollapsed((c) => ({ ...c, [key]: !c[key] }))
 
@@ -125,6 +142,9 @@ export default function HistoryPanel({
         {projects.map((dir) => {
           const active = dir === project
           const open = !collapsed[dir]
+          // 会话数据按目录取：每个项目只读自己那一格，不串台
+          const info = infoMap[dir]
+          const err = errMap[dir]
           return (
             <div key={dir} className="mb-1.5">
               <div
@@ -204,20 +224,21 @@ export default function HistoryPanel({
                 </div>
               </div>
 
-              {/* 会话列表（仅当前项目展开） */}
-              {open && active && (
+              {/* 会话列表（展开即显示本项目自己的会话，与当前项目无关） */}
+              {open && (
                 <div className="ml-3.5 mt-0.5 flex flex-col gap-0.5 border-l border-line pl-2">
                   {err && <div className="px-2 py-1.5 text-xs text-red-300">{err}</div>}
                   {!info && !err && <div className="px-2 py-1.5 text-xs text-t4">加载中…</div>}
 
                   {info && (
                     <>
-                      {/* 当前会话 */}
+                      {/* 当前会话始终可打开，失败的历史加载也可由此重试。 */}
                       <button
-                        onClick={() => {}}
-                        className="flex items-start gap-2 rounded-lg bg-accent-soft px-2 py-1.5 text-left"
+                        aria-label={`${short(dir)} 当前会话${unreadMap[dir] ? `，${unreadMap[dir]} 条未读` : ""}`}
+                        onClick={() => onSelectProject(dir)}
+                        className={`flex items-start gap-2 rounded-lg px-2 py-1.5 text-left ${active ? "bg-accent-soft" : "hover:bg-hover"}`}
                       >
-                        <span className="mt-0.5 shrink-0 text-accent">
+                        <span className={`mt-0.5 shrink-0 ${active ? "text-accent" : "text-t4"}`}>
                           <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                             <path d="M13.5 8A5.5 5.5 0 0 1 8 13.5H3.5l1.2-1.7A5.5 5.5 0 1 1 13.5 8z" />
                           </svg>
@@ -231,6 +252,7 @@ export default function HistoryPanel({
                             {info.current.updatedAt ? ` · ${relTime(info.current.updatedAt)}` : ""}
                           </span>
                         </span>
+                        {(unreadMap[dir] ?? 0) > 0 && <span aria-hidden="true" className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-green-500" />}
                       </button>
 
                       {/* 归档槽位：点条目标题=恢复该槽位；右侧 × =删除该存档 */}
@@ -241,8 +263,8 @@ export default function HistoryPanel({
                         >
                           <Tooltip label={`恢复槽位 #${s.slot}`} side="bottom" className="min-w-0 flex-1">
                             <button
-                              onClick={() => onSwitch(s.slot)}
-                              disabled={running}
+                              onClick={() => onSwitch(dir, s.slot)}
+                              disabled={Boolean(busyMap[dir])}
                               className="flex min-w-0 w-full items-start gap-2 text-left disabled:opacity-50"
                             >
                             <span className="mt-0.5 shrink-0 text-t4">
@@ -263,7 +285,7 @@ export default function HistoryPanel({
                           </Tooltip>
                           <Tooltip label={`删除归档 #${s.slot}`} side="bottom">
                             <button
-                              onClick={() => onDelete(s.slot)}
+                              onClick={() => onDelete(dir, s.slot)}
                               className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-t4 opacity-0 transition-colors hover:bg-surface hover:text-red-400 group-hover:opacity-100"
                             >
                               <svg viewBox="0 0 16 16" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -275,7 +297,7 @@ export default function HistoryPanel({
                       ))}
 
                       {/* 操作提示（新建会话在项目行的 + 号；新建/切换时当前会话自动归档） */}
-                      {running && <div className="px-2 py-1 text-xs text-t4">运行中：会话操作已锁定</div>}
+                      {busyMap[dir] && <div className="px-2 py-1 text-xs text-t4">运行中：会话操作已锁定</div>}
                     </>
                   )}
                 </div>

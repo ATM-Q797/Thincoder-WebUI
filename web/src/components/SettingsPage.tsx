@@ -5,9 +5,11 @@ import { SUBAGENT_ROLES, roleLabel } from "../lib/subagentRoles"
 import LanQR from "./LanQR"
 import ModelSelect from "./ModelSelect"
 import Tooltip, { FloatingTooltip } from "./Tooltip"
+import NotificationSettings from "./NotificationSettings"
+import type { NotificationSettingsModel } from "../lib/useNotifications"
 
 /** 设置页 —— 供应商管理 / 子代理模型 / 会诊模型 / embedding / 性能（超时控制）/ 安全 */
-export default function SettingsPage({ onProviderChanged }: { onProviderChanged: () => void }) {
+export default function SettingsPage({ onProviderChanged, notifications }: { onProviderChanged: () => void; notifications?: NotificationSettingsModel }) {
   const [cfg, setCfg] = useState<ProvidersConfig | null>(null)
   const [presets, setPresets] = useState<Preset[]>([])
   const [err, setErr] = useState<string | null>(null)
@@ -890,6 +892,8 @@ export default function SettingsPage({ onProviderChanged }: { onProviderChanged:
           </div>
         )}
       </div>
+
+      {notifications && <NotificationSettings notifications={notifications} />}
 
       {/* ================= 安全 ================= */}
       <h2 className="mb-3 text-sm font-medium text-t1">安全</h2>

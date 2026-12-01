@@ -3,6 +3,9 @@
  * 所有事件都带 project 字段；前端按当前项目过滤。
  */
 
+import { completions } from './completions.mjs'
+export const completionSnapshot = (cursor, projects) => completions.query(cursor, projects)
+
 const clients = new Set()
 
 /** 注册一个 SSE 连接，返回移除函数 */
@@ -13,7 +16,7 @@ export function addClient(res) {
 
 /** 广播一条事件（自动补时间戳） */
 export function emit(ev) {
-  const payload = `data: ${JSON.stringify({ ...ev, ts: Date.now() })}\n\n`
+  const payload = `data: ${JSON.stringify(completions.observe({ ...ev, ts: Date.now() }))}\n\n`
   for (const res of clients) {
     try { res.write(payload) } catch { clients.delete(res) }
   }
