@@ -65,6 +65,7 @@
 ## 环境要求
 
 - **Node.js ≥ 24**
+- 内核升级必须跑 `npm run check`；版本矩阵与升级流程见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 - [thincoder](https://gitee.com/shanghai-xinbo/thincoder) 内核（通过 npm 依赖自动安装，无需全局安装）
 - 现代浏览器（Chrome / Edge / Safari / Firefox 均可）
 

@@ -26,6 +26,9 @@ const require = createRequire(import.meta.url)
 
 let tc = null // 模块集合缓存
 
+/** 已验证组合矩阵：运行时闸、verify-kernel、回归脚本共用这一份事实源。 */
+const KERNEL_COMPAT = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../kernel-compat.json"), "utf8"))
+
 /** loadConfig() merged 独有、**不落盘**的派生键（写盘即脏数据——运行期每次重新派生）。
  *  历史上 WebUI 的 saveConfig(loadConfig()) 全量落盘把它们写进过真机 config.json，此表同时负责清残留。
  *  新核新增面须对账（core 0.10.2 起 loadConfig 落 providerState/providerStateReason——漏列即写脏键）。
@@ -47,7 +50,7 @@ function resolveCoreDir() {
     const dir = join(root, "thincoder", "node_modules", "@thincoder", "core")
     if (existsSync(join(dir, "package.json"))) return dir
   } catch { /* npm 不可用 */ }
-  throw new Error(`找不到 @thincoder/core。请在本项目 \`npm install\`（要求 thincoder ${SUPPORTED_KERNEL.cli} 自带 core ${SUPPORTED_KERNEL.core}），或 \`npm install -g thincoder\`。`)
+  throw new Error(`找不到 @thincoder/core。请在本项目 \`npm install\`（要求 thincoder ${KERNEL_COMPAT.current.thincoder} 自带 core ${KERNEL_COMPAT.current.core}），或 \`npm install -g thincoder\`。`)
 }
 
 /** thincoder 薄壳版本号（展示用；内核实现在 core 里） */
@@ -68,9 +71,6 @@ function webuiVersion() {
   }
 }
 
-/** 本版 WebUI 验证过的内核组合；升级时改这里。in-process 路线高于上限拒绝启动。 */
-const SUPPORTED_KERNEL = { cli: "0.12.84", core: "0.11.5" }
-
 /** 读内核版本号（core 包清单；thincoderVersion 读的是薄壳） */
 function coreVersion(dir) {
   try {
@@ -81,11 +81,12 @@ function coreVersion(dir) {
 }
 
 function assertKernelPair(cli, core) {
-  if (cli !== SUPPORTED_KERNEL.cli || core !== SUPPORTED_KERNEL.core) {
+  const ok = (KERNEL_COMPAT.verified ?? []).some((p) => p.thincoder === cli && p.core === core)
+  if (!ok) {
+    const want = (KERNEL_COMPAT.verified ?? []).map((p) => `${p.thincoder}/${p.core}`).join("、") || "无"
     throw new Error(
-      `内核版本不在本版 WebUI 已验证组合内：当前 thincoder ${cli} / core ${core}，` +
-      `要求 ${SUPPORTED_KERNEL.cli} / ${SUPPORTED_KERNEL.core}。` +
-      "请安装匹配版本，或升级 WebUI 的适配层。"
+      `内核版本不在本版 WebUI 已验证组合内：当前 thincoder ${cli} / core ${core}，已验证 ${want}。` +
+      "请安装匹配版本，或升级 WebUI 的适配层并更新 kernel-compat.json。"
     )
   }
 }

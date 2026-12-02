@@ -2,6 +2,13 @@
 
 版本号与作者内部开发仓同步发布，因此历史版本可能不连续；本列表为摘要（每项仅保留标题），从 v0.5.9（开源起点）起记录。版本号唯一来源：根 package.json 的 version。
 
+## [0.14.1] — 2026-12-02
+
+### 变更
+- **兼容矩阵与回归套件固定流程**：`kernel-compat.json`、`npm run verify:kernel`、`npm run regression`、`npm run check`。
+- **运行时版本闸改读矩阵**；不再在适配层散写版本号。
+- 文档：`docs/COMPATIBILITY.md`。
+
 ## [0.14.0] — 2026-12-02
 
 ### 变更
