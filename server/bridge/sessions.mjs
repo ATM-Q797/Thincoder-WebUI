@@ -9,6 +9,7 @@
 import { readFileSync, existsSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { loadThincoder, poolEntries } from "./thincoder.mjs"
+import { flattenHistory } from "./history-shape.mjs"
 import { alignHistory } from "./rewind.mjs"
 import { isBusy } from "./runner.mjs"
 import * as subagents from "./subagents.mjs"
@@ -36,7 +37,7 @@ function filePreview(path) {
       updatedAt: data.updatedAt ?? null,
     }
   } catch {
-    return { msgs: 0, preview: "", updatedAt: null }
+    return { msgs: 0, preview: "", updatedAt: null, unreadable: true }
   }
 }
 
@@ -63,7 +64,8 @@ export async function newSession(project) {
   // 新会话：子代理面板清空（上一个会话的进度行对新会话无意义）
   subagents.clear(project)
   const cur = t.session.currentSessionFile(project)
-  if (cur && filePreview(cur).msgs === 0) {
+  const preview = cur ? filePreview(cur) : null
+  if (preview && !preview.unreadable && preview.msgs === 0) {
     const entry = poolEntries().get(project)
     if (entry) resetAgent(entry, t)
     return
@@ -147,15 +149,6 @@ export async function switchSession(project, slot) {
  * ⇒ `kind: "report"`；⓶ 多模型会诊裁定（`parseConsultMessage` 命中）⇒ `kind: "consult"`。
  * 时间线是这两者的持久载体；同时把它们预置进投递面（服务端 subagents）与实时投递去重。
  */
-/**
- * 内核 0.11.5 起 `agent.history` 是「回合数组」`[{ messages: [...] }]`；
- * 旧版是扁平消息数组。读面统一展平，写面按形态分别处理。
- */
-function flattenHistory(history) {
-  if (!Array.isArray(history)) return []
-  return history.flatMap((turn) => (turn && Array.isArray(turn.messages) ? turn.messages : [turn]))
-}
-
 export async function buildHistory(project) {
   const { getAgent } = await import("./thincoder.mjs")
   const entry = await getAgent(project)

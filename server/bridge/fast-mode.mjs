@@ -4,11 +4,12 @@
  * 极速模式 = 用户用 `/fast` 斜线命令为**一轮**显式授权的提速档：跳过纯仪式动作、临时把审批档
  * 推到 full-auto、并强制启用看门狗；该轮结束自动解除、回到用户原本的设置（状态机在 bridge/runner.mjs）。
  *
- * 载体：内核既有的「瞬时提醒」通道（`agent.history.push({ role:"user", content, transient:true })`），
- * 与内核工程模式提醒 injectEngineeringReminder 同一路子。落盘/上线各说各话（**已核验，非推断**）：
+ * 载体：内核既有的「瞬时提醒」通道（`agent.history`；0.10 为扁平消息数组，0.11 为回合数组，
+ * 注入/摘除按形态分支，判定单点见 history-shape.mjs），与内核工程模式提醒同一路子。
+ * 落盘/上线各说各话（依据：@thincoder/core/session.mjs 的 `saveSession` 构造 `contextHistory`
+ * 时按 `agent.history` 的回合逐项归一，未过滤 `transient`；人读线 `legacyHistory` 才排除 transient）：
  *   - 人读线（slot 的 `history`）：`transient` 不入记录（@thincoder/core/session-segments.mjs 的 shouldAppend）；
- *   - 机读线（slot 的 `contextHistory`）：**刻意保留** transient（@thincoder/core/session.mjs:111-116
- *     「KEEP transient messages — resume must rebuild the machine line byte-identical」）⇒ 提醒会随本轮
+ *   - 机读线（slot 的 `contextHistory`）：**刻意保留** transient ⇒ 提醒会随本轮
  *     结束前那次 saveSession 落盘，并在**会话恢复时回到机器线**（所以解除时必须同时把活历史里的它摘掉；
  *     下一次 saveSession 会用摘净后的历史重写该槽文件）；
  *   - 上线请求：本地字段被剥掉、只有 role/content 出门（@thincoder/core/provider/core.mjs:124-128）——
@@ -28,6 +29,8 @@ export const FAST_REMINDER = [
   "End the reply with one short line listing what you skipped this turn.]",
 ].join("\n")
 
+import { historyShape } from "./history-shape.mjs"
+
 /** 提醒的识别前缀（摘除配对用；文案首行由此开头）。比对**段落全等**更鲁棒：
  *  即便内核在传递链路上对 content 做了首尾空白/包裹规范化，前缀仍能认出它。 */
 const FAST_PREFIX = "[System reminder: FAST MODE"
@@ -37,9 +40,10 @@ const FAST_PREFIX = "[System reminder: FAST MODE"
  * 无返回值；调用方负责 `st.fastArmed` 闸门。
  */
 export function injectFastReminder(agent) {
-  const h = agent.history
+  const h = agent?.history
+  if (!Array.isArray(h)) return
   const msg = { role: "user", content: FAST_REMINDER, transient: true }
-  if (Array.isArray(h) && h.some((turn) => turn && Array.isArray(turn.messages))) h.push({ messages: [msg] })
+  if (historyShape(h) === "turns") h.push({ messages: [msg] })
   else h.push(msg)
 }
 
@@ -55,7 +59,7 @@ export function removeFastReminder(agent) {
   const h = agent?.history
   if (!Array.isArray(h)) return
   const isFast = (m) => m?.transient && m.role === "user" && typeof m.content === "string" && m.content.startsWith(FAST_PREFIX)
-  if (h.some((turn) => turn && Array.isArray(turn.messages))) {
+  if (historyShape(h) === "turns") {
     for (let i = h.length - 1; i >= 0; i--) {
       const turn = h[i]
       if (!Array.isArray(turn?.messages)) continue

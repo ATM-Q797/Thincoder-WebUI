@@ -7,6 +7,7 @@
 
 import { randomUUID } from "node:crypto"
 import { queueState, changedQueue, editQueue } from "./message-queue.mjs"
+import { flattenHistory } from "./history-shape.mjs"
 import { compressionCallbacks } from "./compression-progress.mjs"
 import * as sessionPrefs from "../store/session-prefs.mjs"
 import * as bus from "../lib/bus.mjs"
@@ -292,8 +293,7 @@ export function getToolResult(callId) {
 
 /** 方案文本提取：从后往前找携带 plan 工具调用且有正文的 assistant 消息 */
 function extractPlanText(agent) {
-  const raw = agent.history ?? []
-  const history = Array.isArray(raw) ? raw.flatMap((turn) => (turn && Array.isArray(turn.messages) ? turn.messages : [turn])) : []
+  const history = flattenHistory(agent.history)
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i]
     if (m?.role !== "assistant" || !m.content) continue

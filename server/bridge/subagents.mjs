@@ -34,6 +34,7 @@
  */
 
 import * as bus from "../lib/bus.mjs"
+import { flattenHistory } from "./history-shape.mjs"
 import { baseName } from "./watchdog.mjs" // 工具基名归一：**单点**（watchdog 不 import 任何模块，无循环风险）
 
 // ================= 常量（对齐 CLI TUI 的消费口径） =================
@@ -686,8 +687,7 @@ export function routeToolOutput(project, name, chunk) {
  */
 export function syncReports(project, agent) {
   try {
-    const raw = Array.isArray(agent?.history) ? agent.history : []
-    const history = raw.flatMap((turn) => (turn && Array.isArray(turn.messages) ? turn.messages : [turn]))
+    const history = flattenHistory(agent?.history)
     if (!history.length) return
     const from = Math.max(0, history.length - HISTORY_SCAN_LIMIT)
     let changed = false
