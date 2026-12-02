@@ -8,8 +8,9 @@
  * 任何按 `agent.history` 逐条读 `role` 的代码都必须先经过这里，避免下一次内核改形态时漏一处。
  */
 
-export function historyShape(history) {
+export function historyShape(history, empty = "flat") {
   if (!Array.isArray(history)) return "invalid"
+  if (!history.length) return empty
   return history.some((turn) => turn && Array.isArray(turn.messages)) ? "turns" : "flat"
 }
 

@@ -12,7 +12,7 @@
  *   - 机读线（slot 的 `contextHistory`）：**刻意保留** transient ⇒ 提醒会随本轮
  *     结束前那次 saveSession 落盘，并在**会话恢复时回到机器线**（所以解除时必须同时把活历史里的它摘掉；
  *     下一次 saveSession 会用摘净后的历史重写该槽文件）；
- *   - 上线请求：本地字段被剥掉、只有 role/content 出门（@thincoder/core/provider/core.mjs:124-128）——
+ *   - 上线请求：本地字段被剥掉、只有 role/content 出门（@thincoder/core/provider/core.mjs 的请求构造）——
  *     **正文照常发给模型**；
  *   - WebUI 面：历史重建丢弃 `[System reminder` 开头的注入（bridge/sessions.mjs）⇒ 不进时间线。
  * 零内核改动（规则 E：内核安装目录不可改），WebUI 侧「叠加一条覆盖性提醒」是唯一可行形态。
@@ -43,7 +43,7 @@ export function injectFastReminder(agent) {
   const h = agent?.history
   if (!Array.isArray(h)) return
   const msg = { role: "user", content: FAST_REMINDER, transient: true }
-  if (historyShape(h) === "turns") h.push({ messages: [msg] })
+  if (historyShape(h, "turns") === "turns") h.push({ messages: [msg] })
   else h.push(msg)
 }
 
@@ -59,12 +59,15 @@ export function removeFastReminder(agent) {
   const h = agent?.history
   if (!Array.isArray(h)) return
   const isFast = (m) => m?.transient && m.role === "user" && typeof m.content === "string" && m.content.startsWith(FAST_PREFIX)
-  if (historyShape(h) === "turns") {
+  if (historyShape(h, "turns") === "turns") {
     for (let i = h.length - 1; i >= 0; i--) {
       const turn = h[i]
-      if (!Array.isArray(turn?.messages)) continue
-      turn.messages = turn.messages.filter((m) => !isFast(m))
-      if (!turn.messages.length) h.splice(i, 1)
+      if (Array.isArray(turn?.messages)) {
+        turn.messages = turn.messages.filter((m) => !isFast(m))
+        if (!turn.messages.length) h.splice(i, 1)
+      } else if (isFast(turn)) {
+        h.splice(i, 1) // 混合形态兜底：空历史曾被误注入的裸提醒也可自愈
+      }
     }
     return
   }
