@@ -6,6 +6,8 @@ export interface CompressionProgress {
   reason?: string
 }
 
+/** 内核 0.10.4/0.11.5 暂无 onCompressProgress；direct/map/merge/resize 为前向兼容占位。 */
+
 /** UI vocabulary is local; no provider text is rendered or trusted. */
 export function compressionProgressText(input: unknown): string | null {
   if (!input || typeof input !== "object") return null
