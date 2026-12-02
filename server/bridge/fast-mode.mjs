@@ -37,7 +37,10 @@ const FAST_PREFIX = "[System reminder: FAST MODE"
  * 无返回值；调用方负责 `st.fastArmed` 闸门。
  */
 export function injectFastReminder(agent) {
-  agent.history.push({ role: "user", content: FAST_REMINDER, transient: true })
+  const h = agent.history
+  const msg = { role: "user", content: FAST_REMINDER, transient: true }
+  if (Array.isArray(h) && h.some((turn) => turn && Array.isArray(turn.messages))) h.push({ messages: [msg] })
+  else h.push(msg)
 }
 
 /**
@@ -51,8 +54,15 @@ export function injectFastReminder(agent) {
 export function removeFastReminder(agent) {
   const h = agent?.history
   if (!Array.isArray(h)) return
-  for (let i = h.length - 1; i >= 0; i--) {
-    const m = h[i]
-    if (m?.transient && m.role === "user" && typeof m.content === "string" && m.content.startsWith(FAST_PREFIX)) h.splice(i, 1)
+  const isFast = (m) => m?.transient && m.role === "user" && typeof m.content === "string" && m.content.startsWith(FAST_PREFIX)
+  if (h.some((turn) => turn && Array.isArray(turn.messages))) {
+    for (let i = h.length - 1; i >= 0; i--) {
+      const turn = h[i]
+      if (!Array.isArray(turn?.messages)) continue
+      turn.messages = turn.messages.filter((m) => !isFast(m))
+      if (!turn.messages.length) h.splice(i, 1)
+    }
+    return
   }
+  for (let i = h.length - 1; i >= 0; i--) if (isFast(h[i])) h.splice(i, 1)
 }

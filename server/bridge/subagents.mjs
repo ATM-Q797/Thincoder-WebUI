@@ -686,8 +686,9 @@ export function routeToolOutput(project, name, chunk) {
  */
 export function syncReports(project, agent) {
   try {
-    const history = Array.isArray(agent?.history) ? agent.history : null
-    if (!history?.length) return
+    const raw = Array.isArray(agent?.history) ? agent.history : []
+    const history = raw.flatMap((turn) => (turn && Array.isArray(turn.messages) ? turn.messages : [turn]))
+    if (!history.length) return
     const from = Math.max(0, history.length - HISTORY_SCAN_LIMIT)
     let changed = false
     const fresh = [] // 首次见到的提醒（待投递给时间线）——带类型，两类混排保持历史顺序

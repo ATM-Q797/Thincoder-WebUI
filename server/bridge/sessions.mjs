@@ -147,6 +147,15 @@ export async function switchSession(project, slot) {
  * ⇒ `kind: "report"`；⓶ 多模型会诊裁定（`parseConsultMessage` 命中）⇒ `kind: "consult"`。
  * 时间线是这两者的持久载体；同时把它们预置进投递面（服务端 subagents）与实时投递去重。
  */
+/**
+ * 内核 0.11.5 起 `agent.history` 是「回合数组」`[{ messages: [...] }]`；
+ * 旧版是扁平消息数组。读面统一展平，写面按形态分别处理。
+ */
+function flattenHistory(history) {
+  if (!Array.isArray(history)) return []
+  return history.flatMap((turn) => (turn && Array.isArray(turn.messages) ? turn.messages : [turn]))
+}
+
 export async function buildHistory(project) {
   const { getAgent } = await import("./thincoder.mjs")
   const entry = await getAgent(project)
@@ -156,7 +165,7 @@ export async function buildHistory(project) {
   let seq = 0
   const nid = () => `h${(seq++).toString(36)}`
 
-  for (const m of entry.agent.history) {
+  for (const m of flattenHistory(entry.agent.history)) {
     if (m.transient) continue
 
     if (m.role === "user") {

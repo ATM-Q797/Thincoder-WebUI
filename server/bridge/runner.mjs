@@ -292,7 +292,8 @@ export function getToolResult(callId) {
 
 /** 方案文本提取：从后往前找携带 plan 工具调用且有正文的 assistant 消息 */
 function extractPlanText(agent) {
-  const history = agent.history ?? []
+  const raw = agent.history ?? []
+  const history = Array.isArray(raw) ? raw.flatMap((turn) => (turn && Array.isArray(turn.messages) ? turn.messages : [turn])) : []
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i]
     if (m?.role !== "assistant" || !m.content) continue
