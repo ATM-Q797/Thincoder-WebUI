@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { api } from "../lib/api"
-import { SLASH_COMMANDS, type SlashCommand } from "../lib/commands"
+import { COMMAND_COMPLETIONS, type SlashCommand } from "../lib/commands"
 import type { SkillsResponse } from "../lib/types"
 import DirPicker from "./DirPicker"
 import Tooltip from "./Tooltip"
@@ -156,7 +156,7 @@ export default function Composer({ disabled, disabledReason, running, suspended,
   // 斜线命令菜单：仅在「/ + 命令名前缀（尚未输入空格参数）」时出现
   const query = /^\/[a-zA-Z]*$/.test(text) ? text.slice(1).toLowerCase() : null
   const matches = useMemo(
-    () => (query === null ? [] : SLASH_COMMANDS.filter((c) => c.name.startsWith(query))),
+    () => (query === null ? [] : COMMAND_COMPLETIONS.filter((c) => c.name.startsWith(query))),
     [query]
   )
   const showMenu = menuOpen && matches.length > 0 && !disabled

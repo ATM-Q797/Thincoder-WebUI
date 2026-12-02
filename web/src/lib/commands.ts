@@ -1,43 +1,78 @@
-/**
- * lib/commands.ts — 斜线命令表（WebUI 侧）
- *
- * 命令语义由内核 TUI 处理器承担（服务端 /api/command → 薄壳 cmd-*.mjs），
- * 这里只描述「有哪些命令、怎么显示、要不要先收参数」。
- * 加新命令的正确做法：内核 cmd-*.mjs 有了处理器 → 服务端 slashCommands 表登记 → 本表加一行。
- *
- * **例外 = WebUI 原生命令**：`/new`（新建会话）与 `/fast`（极速模式）内核没有对应处理器，
- * 由 `server/routes.mjs` 的 `/api/command` 内联分支实现；它们在本表登记只为进斜线菜单
- * 与 parseSlash 白名单（否则 `/fast` 会被当成普通消息发给模型）。
- */
-
+/** WebUI 命令单源：帮助、补全和路由共用；/new 与 /fast 由服务端原生处理，其余 kernel 命令交给内核。 */
 export interface SlashCommand {
   name: string
-  /** 菜单里的一句话说明 */
+  aliases?: string[]
   desc: string
-  /** true = 菜单选中后先补进输入框待补参数（不立即执行） */
+  usage: string
+  route: "kernel" | "local" | "thinking"
   takesArgs?: boolean
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
-  { name: "plan", desc: "切换 Plan 模式（只读探索，方案确认前不改文件）" },
-  { name: "new", desc: "新建会话（当前会话自动归档）" },
-  { name: "eng", desc: "切换工程模式（设计评审 → 用户批准 → 实施）" },
-  { name: "fast", desc: "极速模式：本轮省略仪式动作，单轮生效（临时 Full Auto + 超时控制）" },
-  { name: "goal", desc: "长期目标：查看 / 设定 / 取消", takesArgs: true },
-  { name: "skills", desc: "列出项目技能（.thincoder/skills/）" },
-  { name: "init", desc: "生成 AGENTS.md 骨架" },
+  { name: "fast", desc: "极速模式：本轮省略仪式动作，单轮生效（临时 Full Auto + 超时控制）", usage: "/fast", route: "kernel" },
+  { name: "plan", desc: "切换 Plan 模式（只读探索，方案确认前不改文件）", usage: "/plan", route: "kernel" },
+  { name: "new", desc: "新建会话（当前会话自动归档）", usage: "/new", route: "kernel" },
+  { name: "eng", desc: "切换工程模式（设计评审 → 用户批准 → 实施）", usage: "/eng", route: "kernel" },
+  { name: "goal", desc: "长期目标：查看 / 设定 / 取消", usage: "/goal [view | set <目标> | cancel]", route: "kernel", takesArgs: true },
+  { name: "skills", desc: "列出项目技能（.thincoder/skills/）", usage: "/skills", route: "kernel" },
+  { name: "init", desc: "生成 AGENTS.md 骨架", usage: "/init", route: "kernel" },
+  { name: "think", aliases: ["t"], desc: "打开思考菜单 / 设置思考程度", usage: "/think（/t） [on | off | effort <level>]", route: "thinking" },
+  { name: "config", desc: "打开设置页", usage: "/config", route: "local" },
+  { name: "model", desc: "打开当前供应商的具体模型菜单", usage: "/model", route: "local" },
+  { name: "mcp", desc: "打开 MCP 管理页", usage: "/mcp", route: "local" },
+  { name: "help", desc: "显示 WebUI 命令用法", usage: "/help", route: "local" },
 ]
+export const COMMAND_COMPLETIONS = SLASH_COMMANDS.flatMap((c) =>
+  [c.name, ...(c.aliases ?? [])].map((name) => ({ ...c, name })))
+export const commandHelp = () => SLASH_COMMANDS.map((c) => `${c.usage} — ${c.desc}`).join("\n")
 
-/**
- * 解析输入框文本是否是一条「已注册」的斜线命令。
- * 仅识别 `/name` 或 `/name args...` 形态且 name 在册——`/绝对路径/…` 这类路径输入
- * 不匹配（name 后紧跟非空白字符），原样按普通消息发送。
- */
-export function parseSlash(text: string): { name: string; args: string[] } | null {
-  const m = /^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/.exec(text.trim())
-  if (!m) return null
-  const name = m[1].toLowerCase()
-  if (!SLASH_COMMANDS.some((c) => c.name === name)) return null
-  const args = m[2] ? m[2].trim().split(/\s+/).filter(Boolean) : []
-  return { name, args }
+export type ClassifiedInput =
+  | { kind: "chat"; text: string }
+  | { kind: "unknown"; text: string }
+  | { kind: "command"; command: SlashCommand; args: string[] }
+
+export function classifyInput(text: string): ClassifiedInput {
+  const trimmed = text.trim()
+  if (/[\r\n]/.test(text)) return { kind: "chat", text }
+  const match = /^\/([^\s/\\]+)(?:\s+(.*))?$/.exec(trimmed)
+  if (!match) return { kind: "chat", text }
+  const name = match[1].toLowerCase()
+  const command = SLASH_COMMANDS.find((c) => c.name === name || c.aliases?.includes(name))
+  // 有结构的参数先识别：目标正文可含路径/URL，思考等级仍须走验证而非聊天。
+  const structuredArgs = (name === "goal" && /^(set|view|cancel)(?:\s|$)/.test(match[2] ?? ""))
+    || ((name === "think" || name === "t") && /^(on|off|effort)(?:\s|$)/.test(match[2] ?? ""))
+  if (!structuredArgs && /^\/[^\r\n]*\//.test(trimmed)) return { kind: "chat", text }
+  if (!command) return { kind: "unknown", text }
+  return { kind: "command", command, args: match[2]?.trim().split(/\s+/).filter(Boolean) ?? [] }
+}
+
+export interface CommandPorts {
+  chat: (text: string) => Promise<boolean>
+  kernel: (name: string, args: string[]) => Promise<boolean>
+  navigate: (target: "config" | "model" | "mcp") => void
+  thinking: (action: "open" | "on" | "off" | "effort", level?: string) => Promise<boolean>
+  feedback: (message: string, error?: boolean) => void
+}
+
+/** 门禁由调用方共享；显式普通发送只跳过分类，不绕过门禁。 */
+export async function dispatchInput(text: string, ordinary: boolean, ports: CommandPorts): Promise<boolean> {
+  const input = ordinary ? { kind: "chat" as const, text } : classifyInput(text)
+  if (input.kind === "chat") return ports.chat(text)
+  if (input.kind === "unknown") {
+    ports.feedback("未识别的命令或有歧义的路径。可修改输入，或点击“按普通消息发送”。", true)
+    return false
+  }
+  const { command: c, args } = input
+  if (c.route === "kernel") return ports.kernel(c.name, args)
+  if (c.route === "thinking") {
+    if (!args.length) return ports.thinking("open")
+    if (args.length === 1 && (args[0] === "on" || args[0] === "off")) return ports.thinking(args[0])
+    if (args.length === 2 && args[0] === "effort") return ports.thinking("effort", args[1])
+  } else if (!args.length) {
+    if (c.name === "help") ports.feedback(commandHelp())
+    else ports.navigate(c.name as "config" | "model" | "mcp")
+    return true
+  }
+  ports.feedback(`用法：${c.usage}`, true)
+  return false
 }

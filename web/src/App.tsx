@@ -23,7 +23,9 @@ import SkillsPage from "./components/SkillsPage"
 import TMark from "./components/TMark"
 import { getInitialTheme, applyTheme, type Theme } from "./lib/theme"
 import { unlockAudio, playSound, shouldRingDone } from "./lib/sound"
-import { parseSlash } from "./lib/commands"
+import { dispatchInput } from "./lib/commands"
+import { ApprovalModes } from "./lib/approvalMode"
+import { validThinking } from "./lib/thinkingController"
 import { newerQueue, type QueueState, type QueueVersion } from "./lib/messageQueue"
 import { compressionProgressText } from "./lib/compressionProgress"
 import { useNotifications } from "./lib/useNotifications"
@@ -84,6 +86,7 @@ export default function App() {
   const [projects, setProjects] = useState<string[]>([])
   const [project, setProject] = useState<string | null>(null)
   const projectRef = useRef<string | null>(null)
+  const modesRef = useRef(new ApprovalModes())
   const [provider, setProvider] = useState<ProviderStatus | null>(null)
   // 思考程度（顶栏选择器）：随项目打开 / 模型切换刷新；supported=false 时 TopBar 不渲染
   const [thinking, setThinking] = useState<ThinkingInfo | null>(null)
@@ -265,7 +268,10 @@ export default function App() {
         setRunning(st?.busy ?? false)
         setQueued(st?.queued ?? 0)
         if (st?.queue) acceptQueue(cur, st.queue)
-        if (st?.mode) setModeState(st.mode)
+        if (st?.mode) {
+          const ms = modesRef.current.accept(cur, st)
+          if (ms) setModeState(ms.mode)
+        }
         setFastState(Boolean(st?.fast))
         setPlanMode(Boolean(st?.planMode))
         if (st?.provider) setProvider(st.provider)
@@ -585,9 +591,11 @@ export default function App() {
         turnBadRef.current = true
         notice("error", String(ev.message ?? "发生错误"))
         break
-      case "mode":
-        if (ev.project === projectRef.current) setModeState((ev.mode as ApprovalMode) ?? "suggest")
+      case "mode": {
+        const ms = modesRef.current.accept(String(ev.project ?? ""), ev)
+        if (ev.project === projectRef.current && ms) setModeState(ms.mode)
         break
+      }
       case "system":
         notice("info", String(ev.text ?? ""))
         break
@@ -942,35 +950,61 @@ export default function App() {
 
   // ---------- 操作 ----------
 
-  const send = async (text: string) => {
-    if (!project) return
-    // 已注册的斜线命令：不进 agent 对话，走 /api/command（服务端执行内核 TUI 处理器）；
-    // 未注册的 /xxx（如绝对路径 /Users/…）原样按普通消息发送
-    const cmd = parseSlash(text)
-    if (cmd) {
-      // `/fast` 不回显气泡（**有意收窄**，与 /plan、/eng 等不同）：它不是一条会进 agent 历史的对话消息，
-      // 回显出来的那一条在会话里并不存在（刷新即消失）；提示由下面 r.lines 的 notice 承担。
-      if (cmd.name !== "fast") {
-        pushItem({ kind: "user", id: uid(), text: `/${cmd.name}${cmd.args.length ? ` ${cmd.args.join(" ")}` : ""}`, ts: Date.now() })
-      }
-      try {
-        const r = await api.command(project, cmd.name, cmd.args)
-        if (r.ok && cmd.name === "new") {
-          setTasks([])
-          setPlanMode(false)
+  const send = async (text: string, ordinary = false) => {
+    const dir = projectRef.current
+    if (!dir) return false
+    return dispatchInput(text, ordinary, {
+      chat: async (original) => {
+        pushItem({ kind: "user", id: uid(), text: original, ts: Date.now() })
+        try {
+          await api.chat(dir, original)
+          return true
+        } catch (e) {
+          notice("error", `发送失败：${e instanceof Error ? e.message : String(e)}`)
+          return false
         }
-        for (const line of r.lines) notice(r.ok ? "info" : "error", line)
-      } catch (e) {
-        notice("error", `命令执行失败：${e instanceof Error ? e.message : String(e)}`)
-      }
-      return
-    }
-    pushItem({ kind: "user", id: uid(), text, ts: Date.now() })
-    try {
-      await api.chat(project, text)
-    } catch (e) {
-      notice("error", `发送失败：${e instanceof Error ? e.message : String(e)}`)
-    }
+      },
+      kernel: async (name, args) => {
+        // `/fast` 不回显气泡：它不是一条会进 agent 历史的对话消息
+        if (name !== "fast") {
+          pushItem({ kind: "user", id: uid(), text: `/${name}${args.length ? ` ${args.join(" ")}` : ""}`, ts: Date.now() })
+        }
+        try {
+          const r = await api.command(dir, name, args)
+          if (r.ok && name === "new") {
+            setTasks([])
+            setPlanMode(false)
+          }
+          for (const line of r.lines) notice(r.ok ? "info" : "error", line)
+          return r.ok
+        } catch (e) {
+          notice("error", `命令执行失败：${e instanceof Error ? e.message : String(e)}`)
+          return false
+        }
+      },
+      navigate: (target) => {
+        if (target === "mcp") setView("mcp")
+        else {
+          setView("settings")
+          if (target === "model") notice("info", "请在设置页选择具体模型")
+        }
+      },
+      thinking: async (action, level) => {
+        if (action === "open") {
+          notice("info", "请在顶栏选择思考档位")
+          return true
+        }
+        try {
+          const r = await api.setThinking(dir, action, level)
+          setThinking(r.after)
+          return true
+        } catch (e) {
+          notice("error", `设置思考程度失败：${e instanceof Error ? e.message : String(e)}`)
+          return false
+        }
+      },
+      feedback: (message, error) => notice(error ? "error" : "info", message),
+    })
   }
 
   const stop = () => {
@@ -1068,7 +1102,7 @@ export default function App() {
     }
     api
       .thinking(dir)
-      .then((r) => setThinking(r))
+      .then((r) => setThinking(validThinking(r) ? r : null))
       .catch(() => setThinking(null))
   }, [])
 
