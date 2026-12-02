@@ -75,6 +75,8 @@ npm ci
 npm run check
 ```
 
+回归用 `THINCODER_WEBUI_COMPAT_PATH` 注入一份没有已验证组合的矩阵做启动闸反证；生产不要设置该变量。
+
 本地也只用这一条，避免“CI 绿、本地靠人记”。
 
 ## 失败处理

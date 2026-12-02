@@ -15,6 +15,7 @@ import { getHost } from "./lib/state.mjs"
 import { setServerReg } from "./lib/server-reg.mjs"
 import { startScheduler, stopScheduler } from "./bridge/scheduler.mjs"
 import { syncGlobalRules } from "./bridge/sync-rules.mjs"
+import { loadThincoder } from "./bridge/thincoder.mjs"
 
 const args = process.argv.slice(2)
 const flag = (name) => {
@@ -37,6 +38,14 @@ const server = http.createServer((req, res) => {
 
 // 注册给路由层，供"仅本机/局域网"热切换（M3）
 setServerReg(server, { port: PORT })
+
+// 启动闸：先把内核组合与适配面自检跑通，再 listen。坏组合不打印登录链接、不接请求。
+try {
+  await loadThincoder()
+} catch (err) {
+  console.error(`[kernel] 启动自检失败：${err?.message ?? err}`)
+  process.exit(1)
+}
 
 // 启动时把仓库内 AGENTS.md 全局规则同步到内核全局层（~/.thincoder/AGENTS.md），
 // 使 WebUI 运行期间所有 agent 自动读到；失败不影响服务本身。

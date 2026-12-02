@@ -40,7 +40,7 @@ try { installedCore = read("node_modules/@thincoder/core/package.json").version 
 check("installed thincoder", installedCli === current.thincoder, `${installedCli} / ${current.thincoder}`)
 check("installed core", installedCore === current.core, `${installedCore} / ${current.core}`)
 
-const verified = (compat.verified ?? []).some((p) => p.thincoder === current.thincoder && p.core === current.core)
+const verified = (compat.verified ?? []).some((p) => p.webui === compat.webui && p.thincoder === current.thincoder && p.core === current.core)
 check("current pair is verified", verified, verified ? "in kernel-compat.json" : "missing from verified[]")
 
 try {
@@ -51,6 +51,11 @@ try {
   check("required surface", typeof t.agent?.runAgent === "function" && typeof t.tools?.assembleBuiltinTools === "function" && typeof t.session?.applySession === "function", "agent/tools/session")
 } catch (e) {
   check("adapter load", false, e instanceof Error ? e.message : String(e))
+}
+
+console.log("verified combinations:")
+for (const p of compat.verified ?? []) {
+  console.log(`  ${p.webui} / ${p.thincoder} / ${p.core}${p.date ? ` (${p.date})` : ""}${p.notes ? ` — ${p.notes}` : ""}`)
 }
 
 console.log(failed ? `\nFAILED: ${failed} check(s)` : "\nOK: kernel combination verified")

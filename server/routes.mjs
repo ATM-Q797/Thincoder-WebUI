@@ -1091,8 +1091,9 @@ async function handleApi(req, res, url) {
     // ---- 元信息 ----
     if (p === "/api/version" && method === "GET") {
       let thincoderVersion = null
-      try { thincoderVersion = (await loadThincoder()).version } catch { /* 未安装 */ }
-      return json(res, 200, { webui: WEBUI_VERSION, thincoder: thincoderVersion, boot: BOOT_ID })
+      let kernelError = null
+      try { thincoderVersion = (await loadThincoder()).version } catch (e) { kernelError = e instanceof Error ? e.message : String(e) }
+      return json(res, 200, { webui: WEBUI_VERSION, thincoder: thincoderVersion, ...(kernelError ? { kernelError } : {}), boot: BOOT_ID })
     }
     // 内核最新版检查（服务端带 TTL 缓存，成功 4h / 失败 5min；并发共享在途请求）
     if (p === "/api/kernel-update" && method === "GET") {

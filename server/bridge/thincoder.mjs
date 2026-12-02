@@ -27,7 +27,8 @@ const require = createRequire(import.meta.url)
 let tc = null // 模块集合缓存
 
 /** 已验证组合矩阵：运行时闸、verify-kernel、回归脚本共用这一份事实源。 */
-const KERNEL_COMPAT = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../kernel-compat.json"), "utf8"))
+const COMPAT_PATH = process.env.THINCODER_WEBUI_COMPAT_PATH || join(dirname(fileURLToPath(import.meta.url)), "../../kernel-compat.json")
+const KERNEL_COMPAT = JSON.parse(readFileSync(COMPAT_PATH, "utf8"))
 
 /** loadConfig() merged 独有、**不落盘**的派生键（写盘即脏数据——运行期每次重新派生）。
  *  历史上 WebUI 的 saveConfig(loadConfig()) 全量落盘把它们写进过真机 config.json，此表同时负责清残留。
@@ -81,7 +82,7 @@ function coreVersion(dir) {
 }
 
 function assertKernelPair(cli, core) {
-  const ok = (KERNEL_COMPAT.verified ?? []).some((p) => p.thincoder === cli && p.core === core)
+  const ok = (KERNEL_COMPAT.verified ?? []).some((p) => p.webui === KERNEL_COMPAT.webui && p.thincoder === cli && p.core === core)
   if (!ok) {
     const want = (KERNEL_COMPAT.verified ?? []).map((p) => `${p.thincoder}/${p.core}`).join("、") || "无"
     throw new Error(

@@ -118,6 +118,26 @@ try {
   const resume = await call("/api/queue/resume", { method: "POST", body: JSON.stringify({ project: projectReal, epoch: q.body.queue.epoch, revision: q.body.queue.revision }) })
   check("queue resume", resume.status === 200, `status ${resume.status}`)
 
+  // 启动闸反证：写一份没有已验证组合的矩阵，服务必须非零退出、不能 listen
+  const badCompatPath = join(temp, "bad-compat.json")
+  writeFileSync(badCompatPath, JSON.stringify({ ...compat, verified: [] }, null, 2))
+  const badPort = await freePort()
+  const bad = spawn(process.execPath, ["server/index.mjs", "--port", String(badPort), "--host", "127.0.0.1", "--no-open"], {
+    cwd: root,
+    env: { ...process.env, HOME: home, USERPROFILE: home, THINCODER_WEBUI_COMPAT_PATH: badCompatPath },
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  let badLog = ""
+  bad.stdout.on("data", (d) => { badLog += String(d) })
+  bad.stderr.on("data", (d) => { badLog += String(d) })
+  const outcome = await Promise.race([
+    new Promise((resolve) => bad.once("exit", (code) => resolve(code))),
+    sleep(5000).then(() => "timeout"),
+  ])
+  if (outcome === "timeout") { try { bad.kill("SIGKILL") } catch { /* already gone */ } }
+  check("startup rejects unverified pair", outcome !== 0 && outcome !== "timeout", `exit ${outcome}`)
+  if (outcome === 0 || outcome === "timeout") console.error(badLog.replace(/token=[^\s&]+/g, "token=<redacted>"))
+
   if (failures.length) {
     const safe = log.replace(/token=[^\s&]+/g, "token=<redacted>")
     console.error("\nserver log tail:\n" + safe.split("\n").slice(-20).join("\n"))
